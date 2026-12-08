@@ -51,6 +51,8 @@ local json = require('json')
 local overlay = require('plugins.overlay')
 local utils = require('utils')
 
+math.randomseed(os.time())
+
 local CONFIG_FILE = 'dfhack-config/dwarftify.json'
 local CUSTOM_MUSIC_DIR = 'dfhack-config/dwarftify/custom_music'
 
@@ -94,8 +96,20 @@ end
 -- ===========================
 -- Data Harvesting
 -- ===========================
-local function formatVanillaName(str)
-    str = str:gsub('^TRACK_', ''):gsub('^ADV_OST_', '')
+local function formatVanillaName(raw)
+    if raw.current_definition then
+        for i = 0, #raw.current_definition - 1 do
+            local def = raw.current_definition[i].value
+            local file_match = def:match('^%[FILE:([^%]]+)%]$')
+            if file_match then
+                local title = file_match:gsub('_', ' '):gsub('(%w)(%w*)', function(a, b) return a:upper() .. b:lower() end)
+                title = title:gsub(' And ', ' & ')
+                return title
+            end
+        end
+    end
+    
+    local str = raw.token:gsub('^ADV_OST_TRACK_', 'ADV_'):gsub('^ADV_OST_', 'ADV_'):gsub('^TRACK_', '')
     return 'Track ' .. str
 end
 
@@ -112,7 +126,7 @@ local function harvestMusic()
             local raw = mall[i]
             if raw then
                 local is_custom = raw.token:find('^DWARFTIFY_')
-                local title = is_custom and raw.token:gsub('^DWARFTIFY_', ''):gsub('_%d+$', ''):gsub('_', ' '):gsub('(%w)(%w*)', function(a, b) return a:upper() .. b:lower() end) or formatVanillaName(raw.token)
+                local title = is_custom and raw.token:gsub('^DWARFTIFY_', ''):gsub('_%d+$', ''):gsub('_', ' '):gsub('(%w)(%w*)', function(a, b) return a:upper() .. b:lower() end) or formatVanillaName(raw)
                 
                 raws_by_id[raw.song] = {
                     id = raw.song,
@@ -288,10 +302,10 @@ OVERLAY_WIDGETS = {
 -- Playback & Queue Management
 -- ===========================
 local monitor_running = false
-local dj_last_song = nil
 local dj_we_set_id = nil
 local dj_last_change_tick = 0
-local dj_ignore_next_transition = false
+local dj_our_planned = nil  -- ponytail: the planned_song ID we set; when DF changes it, song ended
+
 local last_submit_tick = 0
 
 local function setGameTrack(id)
@@ -300,7 +314,7 @@ local function setGameTrack(id)
     if m then
         dj_we_set_id = id
         dj_last_change_tick = dfhack.getTickCount()
-        dj_ignore_next_transition = true
+
         
         m.neutral_card_queue:resize(0)
         m.planned_cards:resize(0)
@@ -311,6 +325,7 @@ local function setGameTrack(id)
         -- Tell the engine to instantly kill whatever is currently playing (songs or interlude cards).
         -- This natively triggers FMOD's hardcoded 3-second fade-out.
         m.next_play_duration = 0
+        m.card_fade_start_count = 1
         
         -- We must wait for FMOD to finish its 3-second fade-out.
         -- If we try to force a track instantly during the fade, FMOD will crash,
@@ -329,6 +344,7 @@ local function setGameTrack(id)
             m.flags.fade_card_out = false
             m.flags.fade_song_out = false
             
+            dj_our_planned = id
             dj_we_set_id = nil
         end)
     end
@@ -385,10 +401,14 @@ function playNextTrack()
     
     local finished_track = table.remove(STATE.queue, 1)
     if STATE.repeat_mode == 'all' and finished_track then
-        if STATE.shuffle and #STATE.queue > 0 then
-            table.insert(STATE.queue, math.random(1, #STATE.queue + 1), finished_track)
-        else
-            table.insert(STATE.queue, finished_track)
+        table.insert(STATE.queue, finished_track)
+    end
+    
+    -- ponytail: continuous shuffle — pick random next track each advance
+    if STATE.shuffle and #STATE.queue > 1 then
+        local pick = math.random(#STATE.queue)
+        if pick ~= 1 then
+            STATE.queue[1], STATE.queue[pick] = STATE.queue[pick], STATE.queue[1]
         end
     end
     
@@ -458,47 +478,43 @@ function toggleLike(track)
     saveConfig()
 end
 
--- ===========================
--- Background DJ Monitor
--- ===========================
+-- ponytail: use repeatUtil for a named persistent timer that survives script reloads;
+-- upgrade path: if repeatUtil ever gets deprecated, switch back to dfhack.timeout
+-- with a global registry to prevent orphaned chains.
 local DJ_COOLDOWN_MS = 3000
+local repeatUtil = require('repeat-util')
+local DJ_MONITOR_KEY = 'dwarftify-dj-monitor'
 
-local function djMonitorLoop()
-    if not monitor_running then return end
-    if not dfhack.isWorldLoaded() then monitor_running = false; return end
+local function djMonitorTick()
+    if not dfhack.isWorldLoaded() then
+        repeatUtil.cancel(DJ_MONITOR_KEY)
+        monitor_running = false
+        return
+    end
 
     local m = df.global.musicsound
-    if m and #STATE.queue > 0 then
-        local current_song = m.song
+    if not m or #STATE.queue == 0 then return end
 
-        if current_song ~= dj_last_song then
-            if dj_ignore_next_transition then
-                dj_ignore_next_transition = false
-                dj_last_song = current_song
-                return
-            end
-            
-            local now = dfhack.getTickCount()
-            local elapsed = now - dj_last_change_tick
+    -- ponytail: detect song end by watching m.planned_song diverge from what we set.
+    -- m.song and m.music_active don't change reliably when a song ends.
+    if dj_we_set_id then return end  -- still in setGameTrack fade window
+    if not dj_our_planned then return end  -- nothing to track yet
 
-            if elapsed >= DJ_COOLDOWN_MS then
-                dj_last_song = current_song
-                playNextTrack()
-            else
-                dj_last_song = current_song
-            end
+    if m.planned_song ~= dj_our_planned then
+        local now = dfhack.getTickCount()
+        if now - (dj_last_change_tick or 0) >= DJ_COOLDOWN_MS then
+            dj_our_planned = nil
+            playNextTrack()
         end
     end
-    dfhack.timeout(1, 'frames', djMonitorLoop)
 end
 
 function ensureMonitorRunning()
     if not monitor_running then
         monitor_running = true
-        dj_last_song = nil
         dj_we_set_id = nil
         dj_last_change_tick = dfhack.getTickCount()
-        djMonitorLoop()
+        repeatUtil.scheduleEvery(DJ_MONITOR_KEY, 1, 'frames', djMonitorTick)
     end
 end
 
@@ -535,6 +551,9 @@ function Dwarftify:init()
         end
     end
     saveConfig()
+    
+    -- ponytail: restart monitor if queue survived a script reload
+    if #STATE.queue > 0 then ensureMonitorRunning() end
     
     self.selected_author_idx = 1
     
@@ -1045,9 +1064,9 @@ function Dwarftify:onRenderBody(dc)
                 })
             end
             
-            local active_str = m.music_active and "Active" or "Inactive (Engine Override)"
+            local active_str = m.music_active and "Active" or "Inactive"
             if df.global.pause_state then
-                active_str = "Game Paused (Press Space to transition track!)"
+                active_str = "Game Paused"
             end
             
             local queue_str = #STATE.queue > 0 and ("Queue: " .. #STATE.queue .. " tracks") or "Queue Empty"

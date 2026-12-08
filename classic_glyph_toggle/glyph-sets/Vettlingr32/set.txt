@@ -1,0 +1,7 @@
+name=Vettlingr32
+font=vettlingr_32x32.png
+cells=32x32
+source=https://dffd.bay12games.com/file.php?id=14072
+license=See source repo (Vettlingr)
+notes=Vettlingr 1.6-1 tileset, downscaled to 32x32.
+

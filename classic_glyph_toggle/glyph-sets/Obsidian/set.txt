@@ -1,0 +1,6 @@
+name=Obsidian
+font=Obsidian_16x16.png
+cells=16x16
+source=https://github.com/DFgraphics/Obsidian
+license=CC BY-SA 4.0
+

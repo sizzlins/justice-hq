@@ -1,0 +1,6 @@
+name=Afro
+font=Afro_text_16x16.png
+cells=16x16
+source=https://github.com/DFGraphics/Afro-Graphics
+license=CC BY-SA 4.0
+

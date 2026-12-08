@@ -1,0 +1,7 @@
+name=Vettlingr
+font=Jecobus_10x16.png
+cells=10x16
+source=https://github.com/DFgraphics/Vettlingr
+license=See source repo (Vettlingr)
+notes=Local testing only; do not redistribute the font without permission.
+

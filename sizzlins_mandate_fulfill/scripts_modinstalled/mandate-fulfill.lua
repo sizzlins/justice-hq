@@ -115,19 +115,38 @@ local function get_item_name(item_type, item_subtype)
     return (df.item_type[item_type] or tostring(item_type)):lower()
 end
 
-local function find_existing_order(job_type_id, item_subtype)
+-- Returns the total amount of queued work that matches a mandate's job type,
+-- subtype and (when the mandate specifies one) material.
+local function queued_amount(job_type_id, item_subtype, mat_type, mat_index)
+    local total = 0
     for _, order in ipairs(df.global.world.manager_orders.all) do
-        if order.job_type == job_type_id and order.item_subtype == item_subtype then
-            -- Mandates require immediate fulfillment. We must ignore existing orders
-            -- that have conditions, as they might be paused/inactive standing orders.
+        if order.job_type == job_type_id
+                and (item_subtype < 0 or order.item_subtype == item_subtype)
+                and (mat_type < 0 or (order.mat_type == mat_type
+                    and (mat_index < 0 or order.mat_index == mat_index)))
+                and order.amount_left > 0
+        then
+            -- Mandates require immediate fulfillment. Ignore existing orders that
+            -- have conditions, as they might be paused/inactive standing orders.
             if #order.item_conditions == 0 and #order.order_conditions == 0 then
-                if order.amount_left > 0 then
-                    return order
-                end
+                total = total + order.amount_left
             end
         end
     end
-    return nil
+    return total
+end
+
+-- Mandates are time-limited, so put the order at the front of the manager
+-- queue instead of behind the fortress's standing orders.
+local function queue_orders_at_front(orders)
+    local all = df.global.world.manager_orders.all
+    local before = #all
+    workorder.create_orders(orders, true)
+    if #all > before then
+        local order = all[#all - 1]
+        all:erase(#all - 1)
+        all:insert(0, order)
+    end
 end
 
 -- ============================================================
@@ -148,7 +167,7 @@ local function process_mandates(dry_run, list_only, quiet)
 
     for i = 0, #mandates - 1 do
         local m = mandates[i]
-        if m.mode == 1 and m.amount_remaining > 0 then
+        if m.mode == df.mandate_type.Make and m.amount_remaining > 0 then
             table.insert(make_mandates, m)
         end
     end
@@ -163,14 +182,27 @@ local function process_mandates(dry_run, list_only, quiet)
         print()
     end
 
+    -- Several mandates can demand the same item at once (the monarch can hold up
+    -- to 5). Group them so the queue covers the combined demand instead of
+    -- treating the second mandate as "already handled" by the first order.
+    local groups = {}
+    for _, m in ipairs(make_mandates) do
+        local job_name = item_to_job[m.item_type]
+        if job_name then
+            local key = table.concat({ job_name, m.item_subtype, m.mat_type, m.mat_index }, '|')
+            groups[key] = (groups[key] or 0) + m.amount_remaining
+        end
+    end
+
     local queued = 0
+    local handled = {}
 
     for _, m in ipairs(make_mandates) do
-        local noble_name = dfhack.units.getReadableName(m.unit)
+        local noble_name = m.unit and dfhack.units.getReadableName(m.unit) or '(unknown noble)'
         local item_name = get_item_name(m.item_type, m.item_subtype)
         local job_name = item_to_job[m.item_type]
         local ticks_left = m.timeout_limit - m.timeout_counter
-        local pct_left = math.floor((ticks_left / m.timeout_limit) * 100)
+        local pct_left = m.timeout_limit > 0 and math.floor((ticks_left / m.timeout_limit) * 100) or 0
 
         local urgency = 'OK'
         if pct_left < 10 then urgency = '!!CRITICAL!!'
@@ -191,22 +223,35 @@ local function process_mandates(dry_run, list_only, quiet)
             goto skip_mandate
         end
 
-        local job_type_id = df.job_type[job_name]
-        local existing = find_existing_order(job_type_id, m.item_subtype >= 0 and m.item_subtype or -1)
-        if existing then
+        local key = table.concat({ job_name, m.item_subtype, m.mat_type, m.mat_index }, '|')
+        local needed = groups[key]
+
+        if handled[key] then
             if not quiet then
-                print(string.format('    -> SKIP: Matching order already queued (%d remaining)',
-                    existing.amount_left))
+                print('    -> SKIP: Combined with another mandate for the same item')
+            end
+            goto skip_mandate
+        end
+        handled[key] = true
+
+        local job_type_id = df.job_type[job_name]
+        local existing = queued_amount(job_type_id, m.item_subtype, m.mat_type, m.mat_index)
+        local shortfall = needed - existing
+
+        if shortfall <= 0 then
+            if not quiet then
+                print(string.format('    -> SKIP: Already queued (%d needed, %d in progress)',
+                    needed, existing))
             end
             goto skip_mandate
         end
 
         if list_only then
-            print(string.format('    -> Would queue: %s x%d', job_name, m.amount_remaining))
+            print(string.format('    -> Would queue: %s x%d', job_name, shortfall))
             goto skip_mandate
         end
 
-        local order = { job = job_name, amount_total = m.amount_remaining, frequency = 'OneTime' }
+        local order = { job = job_name, amount_total = shortfall, frequency = 'OneTime' }
 
         if m.item_subtype >= 0 then
             order.item_subtype = m.item_subtype
@@ -257,16 +302,16 @@ local function process_mandates(dry_run, list_only, quiet)
 
         if dry_run then
             print(string.format('    -> DRY RUN: Would queue %s x%d (json: %s)',
-                job_name, m.amount_remaining, json.encode(order)))
+                job_name, shortfall, json.encode(order)))
         else
             local orders = workorder.preprocess_orders({order})
             workorder.fillin_defaults(orders)
-            workorder.create_orders(orders, true)
+            queue_orders_at_front(orders)
             queued = queued + 1
-            
+
             local readable_job = job_name:gsub('%u', ' %1'):sub(2)
             local msg = string.format('Mandate Fulfill: Automatically queued %s x%d for noble %s',
-                readable_job, m.amount_remaining, noble_name)
+                readable_job, shortfall, noble_name)
                 
             -- Show in-game announcement (mapping light colors to base colors for v50 compatibility)
             dfhack.gui.showAnnouncement(msg, COLOR_GREEN, false)
@@ -274,7 +319,7 @@ local function process_mandates(dry_run, list_only, quiet)
             if quiet then
                 print(msg)
             else
-                print(string.format('    -> QUEUED: %s x%d', readable_job, m.amount_remaining))
+                print(string.format('    -> QUEUED: %s x%d', readable_job, shortfall))
             end
         end
         ::skip_mandate::
@@ -296,7 +341,11 @@ local function event_loop()
     if not dfhack.isMapLoaded() then return end
     if not isEnabled() then return end
 
-    process_mandates(false, false, true) -- Background loop is always quiet
+    -- Keep the repeat loop alive even if a single mandate or order is malformed.
+    local ok, err = pcall(process_mandates, false, false, true)
+    if not ok then
+        dfhack.printerr('mandate-fulfill: ' .. tostring(err))
+    end
 
     -- Check daily (1200 ticks = 1 in-game day)
     repeatutil.scheduleUnlessAlreadyScheduled(GLOBAL_KEY, 1, 'days', event_loop)

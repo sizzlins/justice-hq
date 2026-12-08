@@ -1,0 +1,7 @@
+name=Vettlingr16
+font=vettlingr_16x16.png
+cells=16x16
+source=https://dffd.bay12games.com/file.php?id=14072
+license=See source repo (Vettlingr)
+notes=Vettlingr 1.6-1 tileset, downscaled to 16x16.
+

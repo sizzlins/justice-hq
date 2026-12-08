@@ -1,0 +1,6 @@
+name=Mayday
+font=mayday-no-highlight.png
+cells=16x16
+source=https://github.com/DFGraphics/Mayday
+license=CC BY-SA 4.0
+

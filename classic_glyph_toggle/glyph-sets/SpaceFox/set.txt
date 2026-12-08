@@ -1,0 +1,6 @@
+name=SpaceFox
+font=Spacefox_16x16_text.png
+cells=16x16
+source=https://github.com/DFgraphics/Spacefox
+license=CC BY-SA 4.0
+

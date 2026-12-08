@@ -1,0 +1,6 @@
+name=Tergel
+font=24x32_Tergel_Text.png
+cells=24x32
+source=https://github.com/DFgraphics/Tergel
+license=CC BY-SA 4.0
+

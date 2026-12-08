@@ -1,0 +1,6 @@
+name=Taffer
+font=Taffer 9x - Sans-serif (straight walls).png
+cells=9x9
+source=https://github.com/DFgraphics/Taffer
+license=CC BY-SA 4.0
+

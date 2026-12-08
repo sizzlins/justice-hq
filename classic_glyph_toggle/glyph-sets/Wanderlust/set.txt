@@ -1,0 +1,6 @@
+name=Wanderlust
+font=wanderlust.png
+cells=16x16
+source=https://github.com/DFgraphics/Wanderlust
+license=CC BY-SA 4.0
+

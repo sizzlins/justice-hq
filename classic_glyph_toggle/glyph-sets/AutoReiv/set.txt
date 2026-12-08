@@ -1,0 +1,6 @@
+name=AutoReiv
+font=AutoReiv_20x20_font.png
+cells=20x20
+source=https://github.com/DFgraphics/AutoReiv
+license=CC BY-SA 4.0
+

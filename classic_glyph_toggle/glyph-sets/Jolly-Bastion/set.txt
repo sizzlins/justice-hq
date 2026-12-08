@@ -1,0 +1,6 @@
+name=Jolly-Bastion
+font=jolly9x12.png
+cells=9x12
+source=https://github.com/DFGraphics/Jolly-Bastion
+license=CC BY-SA 4.0
+

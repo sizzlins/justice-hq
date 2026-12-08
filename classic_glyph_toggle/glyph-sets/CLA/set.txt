@@ -1,0 +1,6 @@
+name=CLA
+font=CLA.png
+cells=18x18
+source=https://github.com/DFGraphics/CLA
+license=CC BY-SA 4.0
+

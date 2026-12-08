@@ -1,0 +1,6 @@
+name=Rally-Ho
+font=Rally_Ho_Text_Tileset.png
+cells=16x16
+source=https://github.com/DFgraphics/Rally-Ho
+license=CC BY-SA 4.0
+

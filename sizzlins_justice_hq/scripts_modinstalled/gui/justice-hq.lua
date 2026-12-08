@@ -3,13 +3,13 @@
 
 -- Version guard: bail early if key DF structures are missing
 if not df.global.plotinfo or not df.global.plotinfo.punishments then
-    qerror('CI-HQ requires Dwarf Fortress v50+ with DFHack. Unsupported version detected.')
+    qerror('CI-HQ needs Dwarf Fortress v50+ and DFHack. This version is not supported.')
 end
 
 -- Embedded version tracking (must match info.txt NUMERIC_VERSION)
 -- If a user reports a bug, check this number against the latest release.
-CIHQ_VERSION = 32
-CIHQ_DISPLAY_VERSION = '1.2.6'
+CIHQ_VERSION = 45
+CIHQ_DISPLAY_VERSION = '1.3.9'
 CIHQ_SHOW_VERSION = false
 -- CIHQ_SHOW_VERSION = true
 -- false → Title shows: "Counter-Intelligence HQ"
@@ -33,6 +33,7 @@ Usage
 local gui = require('gui')
 local widgets = require('gui.widgets')
 local dialogs = require('gui.dialogs')
+local utils = require('utils')
 
 -- Persistent watchlist: tracks suspects under relentless interrogation
 -- Key = unit.id, Value = {name, retries, max_retries, status, unit_id, hf_id}
@@ -52,6 +53,7 @@ PERSISTENT_UI = PERSISTENT_UI or {
     network_sort = 1,
     intel_filter_level = 4,
     intel_sort = 1,
+    hide_convicts = false,
     search_text = {},
     active_tab = 1,
 }
@@ -99,13 +101,29 @@ function isEnabled()
     return enabled
 end
 
+local function utf_safe(s)
+    if type(s) == 'string' and dfhack.df2utf then
+        local ok, converted = pcall(dfhack.df2utf, s)
+        if ok then return converted end
+    end
+    return s
+end
+
+local function utf_back(s)
+    if type(s) == 'string' and dfhack.utf2df then
+        local ok, converted = pcall(dfhack.utf2df, s)
+        if ok then return converted end
+    end
+    return s
+end
+
 local function persist_state()
     -- Convert numeric keys to strings for JSON compatibility
     local watchlist_data = {}
     for uid, watch in pairs(interrogation_watchlist) do
         watchlist_data[tostring(uid)] = {
-            name = watch.name,
-            full_name = watch.full_name,
+            name = utf_safe(watch.name),
+            full_name = utf_safe(watch.full_name),
             retries = watch.retries,
             max_retries = watch.max_retries,
             consecutive_duds = watch.consecutive_duds,
@@ -118,7 +136,7 @@ local function persist_state()
     local exec_data = {}
     for uid, data in pairs(execution_watchlist) do
         exec_data[tostring(uid)] = {
-            name = data.name,
+            name = utf_safe(data.name),
             timestamp = data.timestamp
         }
     end
@@ -145,7 +163,10 @@ for _, name in ipairs({
 end
 
 local function load_state()
-    local persisted_data = dfhack.persistent.getSiteData(GLOBAL_KEY, {enabled=true})
+    local ok, persisted_data = pcall(dfhack.persistent.getSiteData, GLOBAL_KEY, {enabled=true})
+    if not ok or not persisted_data then
+        return -- leave defaults if saved data is missing or unreadable (e.g. legacy non-UTF8 names)
+    end
     enabled = persisted_data.enabled
     -- Restore watchlist, converting string keys back to numbers
     if persisted_data.watchlist then
@@ -153,6 +174,8 @@ local function load_state()
         for uid_str, watch in pairs(persisted_data.watchlist) do
             local uid = tonumber(uid_str)
             if uid then
+                watch.name = utf_back(watch.name)
+                watch.full_name = utf_back(watch.full_name)
                 -- Reset transient per-session state
                 if watch.status == 'dispatched' then
                     watch.status = 'active'
@@ -168,6 +191,7 @@ local function load_state()
         for uid_str, data in pairs(persisted_data.exec_watchlist) do
             local uid = tonumber(uid_str)
             if uid then
+                data.name = utf_back(data.name)
                 execution_watchlist[uid] = data
             end
         end
@@ -204,32 +228,32 @@ local DF_MONTHS = {
 -- sourced from live probe of df.intrigue_plot_type, df.plot_role_type, df.plot_strategy_type.
 
 local PLOT_TOOLTIPS = {
-    Grow_Funding_Network = "Recruit wealthy contacts to fund espionage operations.",
-    Grow_Asset_Network = "Build a network of loyal agents and operatives.",
-    Acquire_Artifact = "Steal or seize a specific artifact for the mastermind.",
-    Grow_Corruption_Network = "Recruit corrupt officials to undermine governance.",
-    Attain_Rank = "Manipulate politics to gain a position of power.",
-    Assassinate_Actor = "Plot to kill a specific target.",
-    Corruptly_Punish_Actor = "Use authority to unjustly punish someone.",
-    Frame_Actor = "Plant false evidence to frame an innocent.",
-    Kidnap_Actor = "Abduct a target to use as leverage.",
-    Sabotage_Actor = "Undermine or destroy a target's work or property.",
-    Direct_War_To_Actor = "Redirect military forces against a target.",
-    Corrupt_Actors_Government = "Infiltrate and corrupt a civilization's leadership.",
-    Counterintelligence = "Detect and neutralize enemy spies.",
-    Become_Immortal = "Seek immortality through necromancy or artifacts.",
-    Undead_World_Conquest = "Raise undead armies to conquer the world.",
-    Infiltrate_Society = "Embed agents into a civilization or site.",
+    Grow_Funding_Network = "Raises money for the network.",
+    Grow_Asset_Network = "Recruits agents for the network.",
+    Acquire_Artifact = "Plans to steal an artifact. Dangerous only if the artifact is here.",
+    Grow_Corruption_Network = "Plans to recruit officials through bribery and blackmail. Watch it if they are your nobles.",
+    Attain_Rank = "Wants a title or office.",
+    Assassinate_Actor = "Plot to kill someone. It plays out off-screen.",
+    Corruptly_Punish_Actor = "Uses office to punish someone. Can hit your dwarves.",
+    Frame_Actor = "Plants evidence to frame someone. Can hit your dwarves.",
+    Kidnap_Actor = "Abduction plot. It plays out off-screen.",
+    Sabotage_Actor = "Sabotage plot. It plays out off-screen.",
+    Direct_War_To_Actor = "Redirects a war. It plays out off-screen.",
+    Corrupt_Actors_Government = "Corrupts a government. Check whose.",
+    Counterintelligence = "Counter-spy work. Defensive.",
+    Become_Immortal = "Seeks immortality. No direct effect on the fort.",
+    Undead_World_Conquest = "Builds an undead army. A world-level threat.",
+    Infiltrate_Society = "Plants agents in a government. Dangerous if it is yours.",
 }
 
 -- Semantic colors: violent/lethal = red, espionage/stealth = magenta,
 -- corruption/political = yellow, resource/economic = brown, defensive = cyan
 local PLOT_COLORS = {
     Grow_Funding_Network = COLOR_BROWN,
-    Grow_Asset_Network = COLOR_CYAN,
-    Acquire_Artifact = COLOR_LIGHTMAGENTA,
+    Grow_Asset_Network = COLOR_BROWN,
+    Acquire_Artifact = COLOR_LIGHTRED,
     Grow_Corruption_Network = COLOR_YELLOW,
-    Attain_Rank = COLOR_YELLOW,
+    Attain_Rank = COLOR_BROWN,
     Assassinate_Actor = COLOR_LIGHTRED,
     Corruptly_Punish_Actor = COLOR_RED,
     Frame_Actor = COLOR_LIGHTMAGENTA,
@@ -240,32 +264,33 @@ local PLOT_COLORS = {
     Counterintelligence = COLOR_LIGHTCYAN,
     Become_Immortal = COLOR_LIGHTMAGENTA,
     Undead_World_Conquest = COLOR_LIGHTRED,
-    Infiltrate_Society = COLOR_LIGHTCYAN,
+    Infiltrate_Society = COLOR_LIGHTMAGENTA,
 }
 
 local ROLE_TOOLTIPS = {
-    Possible_Threat = "Identified as a potential obstacle to the mastermind's plans.",
-    Rebuffed = "Refused the mastermind's overtures. May be targeted.",
-    Source_Of_Funds = "Provides financial resources for operations.",
-    Source_Of_Funds_For_Master = "Funds flow through this actor to the mastermind's superior.",
-    Master = "The mastermind's direct superior in the conspiracy.",
-    Suspected_Criminal = "Believed to be involved in criminal activity.",
-    Asset = "A recruited agent working for the mastermind.",
-    Lieutenant = "A trusted subordinate managing operations.",
-    Usable_Thief = "Can be leveraged to steal items.",
-    Potential_Employer = "Someone who might offer useful employment.",
-    Indirect_Director = "Controls operations through intermediaries.",
-    Corrupt_Position_Holder = "Holds a position of authority and has been corrupted.",
-    Delivery_Target = "Designated to receive stolen goods or kidnapped victims.",
-    Handler = "Manages and directs field agents.",
-    Usable_Assassin = "Can be leveraged to carry out assassinations.",
-    Director = "Directly commands operations.",
-    Enemy = "An active adversary of the mastermind.",
-    Usable_Snatcher = "Can be leveraged to kidnap targets.",
-    Plot_Snatcher = "Assigned to carry out a specific kidnapping plot.",
-    Plot_Saboteur = "Assigned to carry out a specific sabotage plot.",
-    Underworld_Contact = "A criminal connection in the underworld.",
-    None = "No specific role assigned.",
+    Possible_Threat = "In the way of the mastermind's plans.",
+    Rebuffed = "Refused to help. May become a target.",
+    Source_Of_Funds = "Puts money into the network.",
+    Source_Of_Funds_For_Master = "Passes money up to the mastermind's boss.",
+    Master = "Runs the conspiracy.",
+    Suspected_Criminal = "Thought to be involved in a crime.",
+    Asset = "Recruited agent.",
+    Lieutenant = "Trusted second in command.",
+    Usable_Thief = "Can be used for theft.",
+    Potential_Employer = "Could hire the mastermind.",
+    Indirect_Director = "Runs operations through other people.",
+    Corrupt_Position_Holder = "Holds office and has been corrupted.",
+    Delivery_Target = "Takes stolen goods or captives.",
+    Handler = "Runs field agents.",
+    Usable_Assassin = "Can be used for murder.",
+    Director = "Commands operations.",
+    Enemy = "Actively hostile to the mastermind.",
+    Usable_Snatcher = "Can be used for kidnapping.",
+    Plot_Snatcher = "Assigned to a kidnapping plot.",
+    Plot_Saboteur = "Assigned to a sabotage plot.",
+    Underworld_Contact = "Criminal contact.",
+    Possibly_Unknown_Director = "Suspected leader. Identity unconfirmed.",
+    None = "No role.",
 }
 
 -- Roles colored by function: leadership = white, operatives = lightred,
@@ -274,6 +299,7 @@ local ROLE_COLORS = {
     Master = COLOR_WHITE,
     Director = COLOR_WHITE,
     Indirect_Director = COLOR_WHITE,
+    Possibly_Unknown_Director = COLOR_WHITE,
     Lieutenant = COLOR_LIGHTCYAN,
     Handler = COLOR_LIGHTCYAN,
     Asset = COLOR_LIGHTGREEN,
@@ -296,16 +322,16 @@ local ROLE_COLORS = {
 }
 
 local STRATEGY_TOOLTIPS = {
-    Corrupt_And_Pacify = "Bribe or coerce to prevent interference.",
-    Obey = "Follow this actor's orders without question.",
-    Avoid = "Stay away and don't attract attention.",
-    Use = "Exploit this actor for personal gain.",
-    Tax = "Extract resources from this actor.",
-    Neutralize = "Eliminate or remove this actor as a threat.",
-    Monitor = "Keep this actor under surveillance.",
-    Work_If_Suited = "Collaborate when mutually beneficial.",
-    Torment = "Inflict suffering as punishment or intimidation.",
-    None = "No specific strategy assigned.",
+    Corrupt_And_Pacify = "Bribe or threaten them into staying out of the way.",
+    Obey = "Do as they say.",
+    Avoid = "Stay away from them.",
+    Use = "Use them for the mastermind's gain.",
+    Tax = "Take money from them.",
+    Neutralize = "Remove them.",
+    Monitor = "Watch them.",
+    Work_If_Suited = "Work with them when it helps.",
+    Torment = "Hurt them to punish or frighten them.",
+    None = "No strategy.",
 }
 
 -- Strategies colored by hostility: lethal = red, exploitative = yellow,
@@ -555,6 +581,20 @@ function findHammerer()
     return nil
 end
 
+function hasUsableHammer()
+    -- ponytail: O(n) item scan on Execute click only; vanilla picks the hammer, we only warn. Exclude foreign/trader/owned so a bad maul doesn't count.
+    for _, it in ipairs(df.global.world.items.all) do
+        if it:getType() == df.item_type.WEAPON then
+            local ok, sid = pcall(function() return it.subtype.id end)
+            if ok and (sid == 'ITEM_WEAPON_HAMMER_WAR' or sid == 'ITEM_WEAPON_MAUL') then
+                local f = it.flags
+                if not (f.forbid or f.dump or f.melt or f.foreign or f.trader or f.hostile or f.owned or f.removed) then return true end
+            end
+        end
+    end
+    return false
+end
+
 -- ===========================
 -- Helper: Find Available Jail Restraint
 -- ===========================
@@ -603,7 +643,7 @@ function detainUnit(unit)
     end
     
     if not restraint then
-        return false, "No empty jail chains/ropes found!"
+        return false, "No empty jail chains or ropes."
     end
     
     local ok, err = pcall(function()
@@ -648,23 +688,72 @@ end
 
 function releaseUnit(unit)
     local ok, err = pcall(function()
-        local target_chain = nil
+        -- Use the true position (a caged unit's unit.pos may be stale) and find a free tile.
+        local px, py, pz = dfhack.units.getPosition(unit)
+        if not px then px, py, pz = unit.pos.x, unit.pos.y, unit.pos.z end
+
+        local target
+        for r = 0, 6 do
+            for dx = -r, r do
+                for dy = -r, r do
+                    local x, y = px + dx, py + dy
+                    local blk = dfhack.maps.getTileBlock(x, y, pz)
+                    if blk and blk.walkable[x % 16][y % 16] > 0 then
+                        local occ = blk.occupancy[x % 16][y % 16]
+                        if not occ.unit and not occ.building then
+                            target = xyz2pos(x, y, pz)
+                            goto found_free_tile
+                        end
+                    end
+                end
+            end
+        end
+        ::found_free_tile::
+
+        -- Teleport first, while the flags are still set: DFHack removes both sides
+        -- of the cage/chain link. Clearing the refs first leaves a dangling cage ref.
+        if target then dfhack.units.teleport(unit, target) end
+
+        -- Chains (fallback for links teleport did not clear)
         for _, bld in ipairs(df.global.world.buildings.other.CHAIN) do
             if bld.chained and bld.chained.id == unit.id then
-                target_chain = bld
-                break
+                bld.chained = nil
+            end
+            if bld.assigned and bld.assigned.id == unit.id then
+                bld.assigned = nil
             end
         end
 
-        if target_chain then
-            target_chain.chained = nil
+        -- Cages (vanilla also uses metal cages in dungeons)
+        for _, bld in ipairs(df.global.world.buildings.other.CAGE) do
+            for i = #bld.assigned_units - 1, 0, -1 do
+                if bld.assigned_units[i] == unit.id then
+                    bld.assigned_units:erase(i)
+                end
+            end
+        end
+
+        -- Remove any reciprocal cage refs for this unit; a dangling ref can crash
+        -- the game when the cage is deconstructed.
+        for _, item in ipairs(df.global.world.items.all) do
+            if item:getType() == df.item_type.CAGE then
+                for i = #item.general_refs - 1, 0, -1 do
+                    local ref = item.general_refs[i]
+                    if ref:getType() == df.general_ref_type.CONTAINS_UNIT
+                        and ref.unit_id == unit.id then
+                        item.general_refs:erase(i)
+                    end
+                end
+            end
         end
 
         unit.flags1.chained = false
+        unit.flags1.caged = false
 
         for i = #unit.general_refs - 1, 0, -1 do
-            local ref = unit.general_refs[i]
-            if ref:getType() == df.general_ref_type.BUILDING_CHAIN then
+            local ref_type = unit.general_refs[i]:getType()
+            if ref_type == df.general_ref_type.BUILDING_CHAIN
+                or ref_type == df.general_ref_type.CONTAINED_IN_ITEM then
                 unit.general_refs:erase(i)
             end
         end
@@ -734,11 +823,11 @@ end
 function tryCreateInterrogationJob(suspect_unit)
     local guard = findCaptainOfGuard()
     if not guard then
-        return false, "No Captain of the Guard assigned!"
+        return false, "No Captain of the Guard assigned."
     end
     
     if guard.id == suspect_unit.id then
-        return false, "The Captain of the Guard cannot interrogate themselves!"
+        return false, "The Captain of the Guard cannot interrogate themselves."
     end
     
     -- Don't interrupt if the Captain is already busy
@@ -760,11 +849,12 @@ function tryCreateInterrogationJob(suspect_unit)
         target_ref.unit_id = suspect_unit.id
         job.general_refs:insert('#', target_ref)
         
-        -- Link the job into the world properly so the engine manages it
-        dfhack.job.linkIntoWorld(job, true)
+        -- InterrogateSubject jobs live strictly on the unit, do not linkIntoWorld
+        local worker_ref = df.general_ref_unit_workerst:new()
+        worker_ref.unit_id = guard.id
+        job.general_refs:insert('#', worker_ref)
         
-        -- Assign the Captain to the job natively
-        dfhack.job.addWorker(job, guard)
+        guard.job.current_job = job
     end)
     
     if not ok then
@@ -773,7 +863,30 @@ function tryCreateInterrogationJob(suspect_unit)
     return true
 end
 local MONITOR_INTERVAL = 50 -- game ticks between checks (~2 seconds)
-GLOBAL_SELECTED_SUSPECT_ID = GLOBAL_SELECTED_SUSPECT_ID or nil
+local CONFESSION_KNOCKOUT_TICKS = 1200 -- ~6-12 seconds depending on game speed; enough time to react
+
+local function isParalyzeConfessorsEnabled()
+    local ok, plugins_overlay = pcall(require, 'plugins.overlay')
+    if ok and plugins_overlay and plugins_overlay.isOverlayEnabled then
+        return plugins_overlay.isOverlayEnabled('gui/justice-hq.paralyze_confessors')
+    end
+    return false
+end
+
+local function paralyzeConfessor(unit)
+    if not unit or not dfhack.units.isActive(unit) then return false end
+    local ok = pcall(function()
+        -- counters2.paralysis is a speed modifier, not a timer; unconsciousness
+        -- is the engine's timed "cannot act" counter and reliably stops fleeing.
+        unit.counters.unconscious = math.max(unit.counters.unconscious or 0, CONFESSION_KNOCKOUT_TICKS)
+        -- NOSTUN creatures (undead, vampires, zombies) have unconsciousness zeroed
+        -- by the engine each tick; webbing is the counter they still respect.
+        if unit.uwss_add_caste_flag.NOSTUN then
+            unit.counters.webbed = math.max(unit.counters.webbed or 0, CONFESSION_KNOCKOUT_TICKS)
+        end
+    end)
+    return ok
+end
 
 -- ===========================
 -- Helper: Fix Ghost Cases (Vanilla Bug)
@@ -794,7 +907,7 @@ function fixGhostCases()
     end
     if fixed_count > 0 then
         dfhack.color(COLOR_GREEN)
-        dfhack.println("CI-HQ: Auto-fixed " .. fixed_count .. " ghost case(s) where the convict left the map.")
+        dfhack.println("CI-HQ: Closed " .. fixed_count .. " case(s) whose convict left the map.")
         dfhack.color(COLOR_RESET)
     end
 end
@@ -941,9 +1054,9 @@ IntelReportScreen.ATTRS = {
 
 function IntelReportScreen:init()
     self:addviews{
-        widgets.Label{
+        widgets.WrappedLabel{
             frame = {t = 0, l = 0, r = 0, b = 2},
-            text = self.report_text,
+            text_to_wrap = self.report_text,
             auto_height = false,
             scroll_keys = {
                 UP = -1, DOWN = 1,
@@ -1054,6 +1167,7 @@ function JusticeHQ:init()
     self.convict_filter_level = PERSISTENT_UI.convict_filter_level or 1
     self.suspects = self:gatherSuspects(self.filter_level == 6)
     self.selected_suspect = nil
+    GLOBAL_SELECTED_SUSPECT_ID = nil
     self.init_complete = false
     
     if GLOBAL_SELECTED_SUSPECT_ID then
@@ -1065,7 +1179,7 @@ function JusticeHQ:init()
         end
         if not self.selected_suspect then
             local u = df.unit.find(GLOBAL_SELECTED_SUSPECT_ID)
-            if u then
+            if u and not dfhack.units.isDead(u) and dfhack.units.isActive(u) then
                 local race_name = "unknown"
                 pcall(function()
                     local raw = df.creature_raw.find(u.race)
@@ -1090,7 +1204,7 @@ function JusticeHQ:init()
                     race = race_name,
                     gender = gender,
                     threat = "Low",
-                    reason_lines = {"No longer considered an active threat."},
+                    reason_lines = {"Not an active threat."},
                     crime_data = getUnitCrimeData(u)
                 }
                 table.insert(self.suspects, s)
@@ -1149,7 +1263,7 @@ function JusticeHQ:init()
                             subviews = {
                                 widgets.Label{
                                     frame = {t = 0, l = 1, r = 1, h = 1},
-                                    text = {{text = 'Select a case and press Enter for dossier. Use [i][p][k] actions below.', pen = COLOR_DARKGREY}},
+                                    text = {{text = 'Select a case and press Enter for the dossier. The actions below use i, p, and k.', pen = COLOR_DARKGREY}},
                                 },
                                 widgets.FilteredList{
                                     view_id = 'cases_list',
@@ -1204,12 +1318,13 @@ function JusticeHQ:init()
                             subviews = {
                                 widgets.Label{
                                     view_id = 'network_guidance',
-                                    frame = {t = 0, l = 1, r = 1, h = 1},
-                                    text = {{text = 'Select an actor and press Enter for dossier, or use actions below.', pen = COLOR_DARKGREY}},
+                                    frame = {t = 0, l = 1, r = 1, h = 2},
+                                    text = {{text = 'Select an actor and press Enter for the dossier, or use the actions below.', pen = COLOR_DARKGREY}},
+                                    auto_height = false,
                                 },
                                 widgets.List{
                                     view_id = 'network_list',
-                                    frame = {t = 1, l = 0, r = 0, b = 0},
+                                    frame = {t = 2, l = 0, r = 0, b = 0},
                                     choices = self:buildNetworkChoices(),
                                     on_select = self:callback('onSelectNetwork'),
                                     on_submit = self:callback('onSubmitNetwork'),
@@ -1312,6 +1427,22 @@ function JusticeHQ:init()
                             },
                             initial_option = PERSISTENT_UI.suspect_sort or 1,
                             on_change = self:callback('onFilterChange'),
+                            visible = function() return self.subviews.pages:getSelected() == 1 end,
+                        },
+                        widgets.CycleHotkeyLabel{
+                            view_id = 'hide_convicts',
+                            frame = {l = 62, t = 0, w = 30, h = 1},
+                            key = 'CUSTOM_CTRL_H',
+                            label = 'Hide jailed:',
+                            options = {
+                                {label = 'Off', value = false, pen = COLOR_WHITE},
+                                {label = 'On', value = true, pen = COLOR_LIGHTGREEN},
+                            },
+                            initial_option = PERSISTENT_UI.hide_convicts,
+                            on_change = function(val)
+                                PERSISTENT_UI.hide_convicts = val
+                                self:onFilterChange()
+                            end,
                             visible = function() return self.subviews.pages:getSelected() == 1 end,
                         },
                         widgets.CycleHotkeyLabel{
@@ -1507,7 +1638,8 @@ function JusticeHQ:init()
                             text_pen = COLOR_LIGHTMAGENTA,
                             visible = function()
                                 if self.selected_suspect and self.selected_suspect.unit then
-                                    return not self.selected_suspect.unit.flags1.chained
+                                    return not (self.selected_suspect.unit.flags1.chained
+                                        or self.selected_suspect.unit.flags1.caged)
                                 end
                                 return true
                             end,
@@ -1521,6 +1653,7 @@ function JusticeHQ:init()
                             visible = function()
                                 if self.selected_suspect and self.selected_suspect.unit then
                                     return self.selected_suspect.unit.flags1.chained
+                                        or self.selected_suspect.unit.flags1.caged
                                 end
                                 return false
                             end,
@@ -1535,12 +1668,20 @@ function JusticeHQ:init()
                             on_activate = self:callback('exportTabToFile'),
                         },
                         widgets.HotkeyLabel{
-                            frame = {l = 65, t = 1, w = 16},
+                            frame = {l = 65, t = 1, w = 15},
                             key = 'CUSTOM_CTRL_C',
                             label = 'Copy',
                             text_pen = COLOR_GREY,
                             visible = true,
                             on_activate = self:callback('copyTabToClipboard'),
+                        },
+                        widgets.HotkeyLabel{
+                            frame = {l = 81, t = 1, w = 12},
+                            key = 'CUSTOM_R',
+                            label = 'Refresh',
+                            text_pen = COLOR_CYAN,
+                            visible = true,
+                            on_activate = self:callback('onRefresh'),
                         },
                     },
                 },
@@ -1608,55 +1749,77 @@ function getCrimeName(mode)
     return "Unknown Crime (Type " .. tostring(mode) .. ")"
 end
 
--- Tiered plot scoring tables
+-- DF's fortress-mode plots are infiltration, corruption of officials, and artifact
+-- theft. Network-building plots are only steps toward those; world-level plots
+-- resolve off-screen. Only direct plots should drive the threat level.
+local PLOT_TIER = {
+    Acquire_Artifact = 'direct',
+    Infiltrate_Society = 'direct',
+    Grow_Corruption_Network = 'corruption',
+    Frame_Actor = 'potential',
+    Corruptly_Punish_Actor = 'potential',
+    Corrupt_Actors_Government = 'potential',
+    Grow_Asset_Network = 'support',
+    Attain_Rank = 'support',
+    Grow_Funding_Network = 'support',
+    Assassinate_Actor = 'world',
+    Kidnap_Actor = 'world',
+    Direct_War_To_Actor = 'world',
+    Sabotage_Actor = 'world',
+    Counterintelligence = 'defensive',
+    Become_Immortal = 'world',
+    Undead_World_Conquest = 'world',
+}
+
 local PLOT_SCORE = {
-    -- Tier 1: Real fort-mode threats
-    Acquire_Artifact = 120,       -- verified via artifact.site
-    Infiltrate_Society = 60,      -- verified via entity_links
-    Grow_Corruption_Network = 40,
-    Grow_Asset_Network = 25,
-    -- Tier 2: Indirect / political
-    Attain_Rank = 30,
-    Frame_Actor = 25,
-    Corruptly_Punish_Actor = 20,
-    Corrupt_Actors_Government = 20,
-    Grow_Funding_Network = 10,
-    -- Tier 3: World-level (do not execute in fortress mode)
-    Assassinate_Actor = 5,
-    Kidnap_Actor = 5,
-    Direct_War_To_Actor = 5,
-    Sabotage_Actor = 5,
-    Counterintelligence = 5,
-    Become_Immortal = 5,
-    Undead_World_Conquest = 5,
+    -- Direct fortress threats; refined by target checks below
+    Acquire_Artifact = 120,
+    Infiltrate_Society = 60,
+    -- Corruption / potential (needs a target check to become direct)
+    Grow_Corruption_Network = 15,
+    Frame_Actor = 10,
+    Corruptly_Punish_Actor = 8,
+    Corrupt_Actors_Government = 8,
+    -- Network building (not a direct threat by itself)
+    Grow_Asset_Network = 3,
+    Attain_Rank = 4,
+    Grow_Funding_Network = 2,
+    -- World-level / defensive
+    Assassinate_Actor = 2,
+    Kidnap_Actor = 2,
+    Direct_War_To_Actor = 2,
+    Sabotage_Actor = 2,
+    Counterintelligence = 0,
+    Become_Immortal = 2,
+    Undead_World_Conquest = 2,
 }
 
 local PLOT_DESC = {
-    Acquire_Artifact = "Plotting to steal a specific fortress artifact.",
-    Infiltrate_Society = "Embedding covert agents to gather intelligence and undermine governance.",
-    Grow_Corruption_Network = "Recruiting corrupt officials to serve as informants and co-conspirators.",
-    Grow_Asset_Network = "Building an operative network to provide logistical support for larger operations.",
-    Attain_Rank = "Manipulating fortress politics to gain a position of authority.",
-    Frame_Actor = "Planting false evidence to trigger wrongful convictions.",
-    Corruptly_Punish_Actor = "Abusing a position of authority to unjustly punish someone.",
-    Corrupt_Actors_Government = "Undermining civilization-level governance through bribery and coercion.",
-    Grow_Funding_Network = "Soliciting financial backing from wealthy contacts.",
-    Assassinate_Actor = "World-level assassination plot. Does not execute against fortress residents.",
-    Kidnap_Actor = "World-level abduction plot. No in-fortress abductions expected.",
-    Direct_War_To_Actor = "World-level military redirection. Does not directly affect fortress defense.",
-    Sabotage_Actor = "World-level sabotage operation. No in-fortress destruction expected.",
-    Counterintelligence = "Defensive counter-spy operations. Detecting enemy spies, not attacking.",
-    Become_Immortal = "Pursuing personal immortality. No direct fortress impact.",
-    Undead_World_Conquest = "Raising undead forces on the world stage. Long-term existential threat.",
+    Acquire_Artifact = "Plans to steal an artifact. It matters only if the artifact is here.",
+    Infiltrate_Society = "Plants agents in a government. It matters if the government is yours.",
+    Grow_Corruption_Network = "Plans to recruit officials through bribery and blackmail. It matters if they are your nobles.",
+    Grow_Asset_Network = "Recruits agents for the network.",
+    Attain_Rank = "Wants a title or office.",
+    Frame_Actor = "Plants false evidence. Can target your dwarves.",
+    Corruptly_Punish_Actor = "Uses office to punish someone. Can target your dwarves.",
+    Corrupt_Actors_Government = "Corrupts a government. Check whose.",
+    Grow_Funding_Network = "Raises money for the network.",
+    Assassinate_Actor = "World-level assassination. It does not play out in the fort.",
+    Kidnap_Actor = "World-level abduction. It does not play out in the fort.",
+    Direct_War_To_Actor = "World-level war plot. It does not affect fort defense.",
+    Sabotage_Actor = "World-level sabotage. It does not destroy fort buildings.",
+    Counterintelligence = "Counter-spy work. Defensive, not an attack.",
+    Become_Immortal = "Seeks immortality. No direct effect on the fort.",
+    Undead_World_Conquest = "Builds an undead army. A world-level threat.",
 }
 
 local PLOT_COLOR = {
     Acquire_Artifact = COLOR_LIGHTRED,
     Infiltrate_Society = COLOR_LIGHTMAGENTA,
     Grow_Corruption_Network = COLOR_YELLOW,
-    Grow_Asset_Network = COLOR_YELLOW,
-    Attain_Rank = COLOR_YELLOW,
-    Frame_Actor = COLOR_LIGHTMAGENTA,
+    Grow_Asset_Network = COLOR_BROWN,
+    Attain_Rank = COLOR_BROWN,
+    Frame_Actor = COLOR_YELLOW,
     Corruptly_Punish_Actor = COLOR_YELLOW,
     Corrupt_Actors_Government = COLOR_YELLOW,
     Grow_Funding_Network = COLOR_BROWN,
@@ -1697,6 +1860,29 @@ local function getArtifactDetails(plot_param, player_site)
     return art_name, at_our_site
 end
 
+local function plotTargetsFort(plot, player_site, player_entity)
+    if plot.on_hold then return false end
+    if plot.type_name == 'Acquire_Artifact' then
+        local _, at_our_site = getArtifactDetails(plot.parameter, player_site)
+        return at_our_site
+    elseif plot.type_name == 'Infiltrate_Society' then
+        local targets_us = false
+        pcall(function()
+            local target_ent = df.historical_entity.find(plot.parameter)
+            if target_ent and target_ent.entity_links then
+                for _, link in ipairs(target_ent.entity_links) do
+                    if link.target == player_entity then
+                        targets_us = true
+                        break
+                    end
+                end
+            end
+        end)
+        return targets_us
+    end
+    return false
+end
+
 function JusticeHQ:buildEvidence(s)
     local evidence = {}
     local score = 0
@@ -1714,38 +1900,52 @@ function JusticeHQ:buildEvidence(s)
             -- Score plots with tiered system
             for _, plot in ipairs(idata.plots) do
                 local type_key = plot.type_name
+                local tier = PLOT_TIER[type_key]
                 local base_pts = PLOT_SCORE[type_key] or 10
                 local desc = PLOT_DESC[type_key] or "Unknown plot type."
                 local color = PLOT_COLOR[type_key] or COLOR_YELLOW
                 local label_prefix = "Active plot: "
+                if tier == 'support' then
+                    label_prefix = "Network activity: "
+                elseif tier == 'corruption' then
+                    label_prefix = "Corruption plot: "
+                elseif tier == 'potential' then
+                    label_prefix = "Potential plot: "
+                elseif tier == 'world' then
+                    label_prefix = "World plot: "
+                elseif tier == 'defensive' then
+                    label_prefix = "Defensive plot: "
+                end
 
                 if plot.on_hold then
                     -- On-hold plots get reduced scoring
                     base_pts = math.max(math.floor(base_pts * 0.2), 5)
                     label_prefix = "Plot on hold: "
                     color = COLOR_DARKGREY
-                    desc = "Dormant plot. Could reactivate."
                 end
 
                 local op_notes = {}
+                local targets_fort = false
                 -- Tier 1 verification: Acquire_Artifact — check if artifact is at our site
-                if type_key == "Acquire_Artifact" and plot.parameter > 0 and not plot.on_hold then
+                if type_key == "Acquire_Artifact" and plot.parameter >= 0 and not plot.on_hold then
                     local art_name, at_our_site = getArtifactDetails(plot.parameter, player_site)
+                    targets_fort = at_our_site
                     
                     if at_our_site then
                         base_pts = 120
-                        desc = "Targeting fortress artifact '" .. art_name .. "' for theft. Immediate interception recommended."
+                        desc = "After '" .. art_name .. "', which is in your fort. Stop it before it leaves."
                         color = COLOR_LIGHTRED
                         table.insert(op_notes, "Direct Threat: Targeting an artifact currently at your fortress.")
                     else
                         base_pts = 30
-                        desc = "Seeking artifact '" .. art_name .. "' located elsewhere. Not a direct fortress threat."
+                        desc = "After '" .. art_name .. "', which is somewhere else. Not a threat to the fort."
                         color = COLOR_GREY
+                        label_prefix = "External plot: "
                     end
                 end
 
                 -- Tier 1 verification: Infiltrate_Society — check if targeting our site government
-                if type_key == "Infiltrate_Society" and plot.parameter > 0 and not plot.on_hold then
+                if type_key == "Infiltrate_Society" and plot.parameter >= 0 and not plot.on_hold then
                     local targets_us = false
                     local ent_name = "unknown"
                     pcall(function()
@@ -1762,20 +1962,23 @@ function JusticeHQ:buildEvidence(s)
                             end
                         end
                     end)
+                    targets_fort = targets_us
                     if targets_us then
                         base_pts = 60
-                        desc = "Infiltrating our site government ('" .. ent_name .. "'). Covert agents are embedding into the population."
+                        desc = "Has agents inside '" .. ent_name .. "', your site government."
                         color = COLOR_LIGHTMAGENTA
                     else
                         base_pts = 15
-                        desc = "Infiltrating '" .. ent_name .. "' (external organization)."
+                        desc = "Plants agents in '" .. ent_name .. "', another government."
                         color = COLOR_GREY
+                        label_prefix = "External plot: "
                     end
                 end
 
-                -- Context bonuses for active plots
+                -- Context bonuses only for plots that can threaten the fort
                 local context_bonus = 0
-                if not plot.on_hold then
+                if not plot.on_hold and (tier == 'corruption' or tier == 'potential'
+                    or (tier == 'direct' and targets_fort)) then
                     if plot.actor_nemesis_id > 0 then
                         context_bonus = context_bonus + 20
                         local agent_name = "an operative"
@@ -1810,13 +2013,13 @@ function JusticeHQ:buildEvidence(s)
             end
             -- Score network size
             if idata.actor_count > 0 then
-                local pts = math.min(idata.actor_count * 10, 50)
+                local pts = math.min(idata.actor_count * 3, 15)
                 score = score + pts
                 table.insert(evidence, {
-                    text = "Maintains intelligence network (" .. idata.actor_count .. " actors)",
-                    detail = "This person coordinates other agents operating in your fortress.",
+                    text = "Runs a network of " .. idata.actor_count .. " agents",
+                    detail = "A network, not an attack.",
                     op_notes = {},
-                    pts = pts, color = COLOR_YELLOW,
+                    pts = pts, color = COLOR_BROWN,
                 })
             end
         end
@@ -1857,9 +2060,9 @@ function JusticeHQ:buildEvidence(s)
             score = score + pts
             local detail = nil
             if crime.flags.needs_trial then
-                detail = "An active criminal investigation - this person is a suspect."
+                detail = "Open case. They are a suspect."
             elseif crime.flags.sentenced then
-                detail = "Case closed. Sentence has been served or is in progress."
+                detail = "Case closed. The sentence is being served or already done."
             end
             table.insert(evidence, {
                 text = crime_name .. status_text,
@@ -1871,8 +2074,9 @@ function JusticeHQ:buildEvidence(s)
     if s.crime_data and s.crime_data.times_convicted > 0 then
         local pts = s.crime_data.times_convicted * 5
         score = score + pts
+        local crime_word = s.crime_data.times_convicted == 1 and "crime" or "crimes"
         table.insert(evidence, {
-            text = "Convicted of " .. s.crime_data.times_convicted .. " crime(s)",
+            text = "Convicted of " .. s.crime_data.times_convicted .. " " .. crime_word,
             pts = pts, color = COLOR_LIGHTRED,
         })
     end
@@ -1882,8 +2086,8 @@ function JusticeHQ:buildEvidence(s)
         local pts = 30
         score = score + pts
         table.insert(evidence, {
-            text = "Criminal Syndicate Member",
-            detail = "Verified member of a known criminal organization or bandit group.",
+            text = "Member of a criminal group",
+            detail = "Confirmed member of a criminal or bandit group.",
             pts = pts, color = COLOR_LIGHTRED,
         })
     end
@@ -1892,24 +2096,24 @@ function JusticeHQ:buildEvidence(s)
         local pts = 15
         score = score + pts
         table.insert(evidence, {
-            text = "Non-citizen: Foreign Visitor",
-            detail = "Visitor from an outside civilization.",
+            text = "Foreign visitor",
+            detail = "From another civilization.",
             pts = pts, color = COLOR_LIGHTCYAN,
         })
     elseif s.category == 'visitor_local' then
         local pts = 5
         score = score + pts
         table.insert(evidence, {
-            text = "Non-citizen: Local Visitor",
-            detail = "Visitor from your own civilization.",
+            text = "Local visitor",
+            detail = "From your civilization.",
             pts = pts, color = COLOR_CYAN,
         })
     elseif s.category == 'resident' then
         local pts = 5
         score = score + pts
         table.insert(evidence, {
-            text = "Non-citizen: Resident",
-            detail = "Long-term foreign resident. Can be fully processed by the justice system.",
+            text = "Resident",
+            detail = "Long-term foreign resident. The justice system can handle them.",
             pts = pts, color = COLOR_CYAN,
         })
     end
@@ -1968,16 +2172,16 @@ function JusticeHQ:buildEvidence(s)
             local pts = -30
             score = score + pts
             table.insert(evidence, {
-                text = "Currently CAGED (secured)",
-                detail = "Secured in a cage - not an immediate escape risk.",
+                text = "Caged",
+                detail = "In a cage. They cannot get out.",
                 pts = pts, color = COLOR_GREEN,
             })
         elseif s.crime_data.is_chained then
             local pts = -20
             score = score + pts
             table.insert(evidence, {
-                text = "Currently CHAINED (secured)",
-                detail = "Restrained at a chain - limited movement.",
+                text = "Chained",
+                detail = "On a chain. They can only move a little.",
                 pts = pts, color = COLOR_GREEN,
             })
         end
@@ -1997,7 +2201,7 @@ function JusticeHQ:buildEvidence(s)
         local pts = -25
         score = score + pts
         table.insert(evidence, {
-            text = "Currently serving sentence (contained)",
+            text = "Serving a sentence. Contained.",
             pts = pts, color = COLOR_GREEN,
         })
     end
@@ -2007,24 +2211,24 @@ function JusticeHQ:buildEvidence(s)
     if watch then
         if watch.status == 'active' or watch.status == 'dispatched' then
             table.insert(evidence, {
-                text = "Interrogation dispatched. Awaiting report.",
-                detail = "Captain of the Guard is en route or currently interrogating.",
+                text = "Interrogation ordered. Waiting for the report.",
+                detail = "The captain is on the way or asking questions now.",
                 pts = 0, color = COLOR_LIGHTGREEN,
             })
         elseif watch.status == 'confessed' then
             local pts = -50
             score = score + pts
             table.insert(evidence, {
-                text = "CONFESSED - intelligence extracted",
-                detail = "The suspect broke under interrogation and revealed information.",
+                text = "Confessed",
+                detail = "They gave up information under questioning.",
                 pts = pts, color = COLOR_GREEN,
             })
         elseif watch.status == 'concluded' then
             local pts = 10
             score = score + pts
             table.insert(evidence, {
-                text = "SUSPECT RESISTED " .. (watch.retries or '?') .. " interrogation(s)",
-                detail = "Subject withstood all interrogation attempts without revealing information.",
+                text = "Held out for " .. (watch.retries or '?') .. " interrogation(s)",
+                detail = "They did not give up anything.",
                 pts = pts, color = COLOR_YELLOW,
             })
         end
@@ -2059,12 +2263,18 @@ function JusticeHQ:buildChoices()
     -- Score and rank all suspects
     local scored = {}
     for _, s in ipairs(self.suspects) do
+        if PERSISTENT_UI.hide_convicts and s.crime_data then
+            if s.crime_data.times_convicted > 0 and (s.crime_data.is_caged or s.crime_data.is_chained) then
+                goto skip_suspect
+            end
+        end
         if not s.evidence then
             local evidence, score = self:buildEvidence(s)
             s.evidence = evidence
             s.score = score
         end
         table.insert(scored, s)
+        ::skip_suspect::
     end
 
     -- Sort
@@ -2231,6 +2441,9 @@ function JusticeHQ:onConvictsFilterChange(new_val)
     end
 end
 
+function JusticeHQ:onSearchChange(text)
+    -- Remove manual search logic; FilteredList handles it natively.
+end
 
 function JusticeHQ:setListChoices(list_view, choices, id_func)
     local selected_idx = 1
@@ -2622,7 +2835,7 @@ function JusticeHQ:buildIntelChoices()
     if #list_choices == 0 then
         local empty_msg = 'No intel reports at this filter level.'
         if filter == 1 then
-            empty_msg = 'No actionable intel. Interrogate suspects to generate reports.'
+            empty_msg = 'No actionable intel. Interrogate a suspect to get a report.'
         end
         table.insert(list_choices, {
             text = {{text = '  ' .. empty_msg, pen = COLOR_GREY}},
@@ -2665,16 +2878,20 @@ function JusticeHQ:onSubmitIntelReport(idx, choice)
         table.insert(detail_lines, "    Outcome: " .. e.outcome_label)
         table.insert(detail_lines, "    Method: " .. e.method_name)
         if e.has_confessions then
-            table.insert(detail_lines, "    Confessed to " .. #report.confessed_target_crime_id .. " crime(s)")
+            local n = #report.confessed_target_crime_id
+            table.insert(detail_lines, "    Confessed to " .. n .. " " .. (n == 1 and "crime" or "crimes"))
         end
         if e.has_identities then
-            table.insert(detail_lines, "    Revealed " .. #report.confessed_identity_id .. " identity/identities")
+            local n = #report.confessed_identity_id
+            table.insert(detail_lines, "    Revealed " .. n .. " " .. (n == 1 and "identity" or "identities"))
         end
         if e.has_agreements then
-            table.insert(detail_lines, "    Exposed " .. #report.revealed_agreement_id .. " plot(s)")
+            local n = #report.revealed_agreement_id
+            table.insert(detail_lines, "    Exposed " .. n .. " " .. (n == 1 and "plot" or "plots"))
         end
         if e.has_events then
-            table.insert(detail_lines, "    Revealed " .. #report.revealed_event_id .. " event(s)")
+            local n = #report.revealed_event_id
+            table.insert(detail_lines, "    Revealed " .. n .. " " .. (n == 1 and "event" or "events"))
         end
     end
 
@@ -2911,6 +3128,17 @@ function JusticeHQ:buildConvictChoices()
             convict_map[punishment.criminal].hammer = convict_map[punishment.criminal].hammer + punishment.hammer_strikes
         end
     end
+
+    -- Vanilla can leave a unit caged/chained with no active sentence (release bug).
+    -- Surface those units on the Prisoners tab so Pardon/Release can reach them.
+    for _, u in ipairs(df.global.world.units.active) do
+        if (u.flags1.caged or u.flags1.chained) and not convict_map[u.id]
+            and not dfhack.units.isDead(u)
+            and not dfhack.units.isInvader(u)
+            and (dfhack.units.isCitizen(u) or dfhack.units.isResident(u) or dfhack.units.isVisiting(u)) then
+            convict_map[u.id] = { prison = 0, beating = 0, hammer = 0, detained_only = true }
+        end
+    end
     
     for criminal_id, p_data in pairs(convict_map) do
         local unit = df.unit.find(criminal_id)
@@ -2930,6 +3158,9 @@ function JusticeHQ:buildConvictChoices()
                 if p_data.prison > 0 then sentence_str = sentence_str .. days .. " days in prison. " end
                 if p_data.beating > 0 then sentence_str = sentence_str .. p_data.beating .. " beatings pending. " end
                 if p_data.hammer > 0 then sentence_str = sentence_str .. p_data.hammer .. " hammer strikes pending. " end
+                if sentence_str == "" and p_data.detained_only then
+                    sentence_str = "In custody (no active sentence). "
+                end
                 
                 -- Find most recent crime date for this convict using the cache
                 local crime_date_str = ""
@@ -2957,6 +3188,12 @@ function JusticeHQ:buildConvictChoices()
                 
                 -- Fake suspect wrapper so 'onSelectSuspect' handles it properly
                 local c_category, c_is_criminal_org = getUnitCategoryAndOrg(unit)
+                local reason_lines = {"Serving a sentence."}
+                local evidence = {{text = "Serving Sentence: " .. sentence_str, pts = 0, color = COLOR_LIGHTRED}}
+                if p_data.detained_only then
+                    reason_lines = {"In custody with no active sentence."}
+                    evidence = {{text = "In custody with no active sentence.", pts = 0, color = COLOR_LIGHTMAGENTA}}
+                end
                 local suspect_data = {
                     unit = unit,
                     first_name = name,
@@ -2966,10 +3203,10 @@ function JusticeHQ:buildConvictChoices()
                     race = race_name,
                     gender = gender,
                     threat = "Medium",
-                    reason_lines = {"Serving sentence."},
+                    reason_lines = reason_lines,
                     category = c_category,
                     is_criminal_org = c_is_criminal_org,
-                    evidence = {{text = "Serving Sentence: " .. sentence_str, pts = 0, color = COLOR_LIGHTRED}},
+                    evidence = evidence,
                     score = 0,
                     crime_data = getUnitCrimeData(unit)
                 }
@@ -3003,6 +3240,9 @@ function JusticeHQ:buildConvictChoices()
                 if p_data.hammer > 0 then
                     table.insert(text_arr, {text = p_data.hammer .. " hammer strikes", pen = COLOR_LIGHTRED})
                     table.insert(text_arr, {text = " ", pen = COLOR_DARKGREY})
+                end
+                if p_data.detained_only then
+                    table.insert(text_arr, {text = "IN CUSTODY (no active sentence) ", pen = COLOR_LIGHTMAGENTA})
                 end
                 table.insert(text_arr, {text = crime_date_str, pen = COLOR_BROWN})
                 local searchable = string.lower(name .. " " .. suspect_data.prof)
@@ -3065,7 +3305,7 @@ function JusticeHQ:calculatePOI()
     
     -- Phase 1: Score all active suspects
     local guard = findCaptainOfGuard and findCaptainOfGuard()
-    local sheriff = findHammerer and findHammerer()
+    local sheriff = findSheriff and findSheriff() or (findHammerer and findHammerer())
     local poi_scores = {}  -- suspect -> adjusted score
     for _, s in ipairs(self.suspects) do
         if dfhack.units.isDead(s.unit) then goto skip_poi end
@@ -3184,7 +3424,7 @@ function JusticeHQ:buildPOICard(poi, total_pois)
         if watch.status == 'active' or watch.status == 'dispatched' then
             status_text = "INTERROGATION IN PROGRESS"
             status_color = COLOR_LIGHTGREEN
-            rec_text = "Captain dispatched. Awaiting results."
+            rec_text = "Captain on the way."
             rec_color = COLOR_DARKGREY
         elseif watch.status == 'confessed' then
             status_text = "CONFESSED"
@@ -3218,7 +3458,7 @@ function JusticeHQ:buildPOICard(poi, total_pois)
         end
     end
     if implicated_count > 0 and watch and watch.status == 'confessed' then
-        rec_text = "IMPLICATED " .. implicated_count .. " associate(s)! Continue investigation."
+        rec_text = "Implicated " .. implicated_count .. " associate(s). Keep digging."
         rec_color = COLOR_LIGHTRED
     end
     
@@ -3457,7 +3697,7 @@ function JusticeHQ:buildNetworkChoices()
             table.insert(list_choices, {
                 text = {
                     {text = "   " .. string.char(16) .. " ", pen = COLOR_YELLOW},
-                    {text = "Arrests will stall! Assign guards to enforce warrants.", pen = COLOR_YELLOW},
+                    {text = "Arrests will stall. Assign guards to enforce warrants.", pen = COLOR_YELLOW},
                 },
                 data = nil,
                 search_key = "",
@@ -3849,23 +4089,29 @@ function JusticeHQ:onSelectNetwork(idx, choice)
     -- Dynamic tooltip: update guidance header based on selected row
     local guidance = self.subviews.network_guidance
     if guidance then
-        local default_text = 'Select an actor and press Enter for dossier, or use actions below.'
+        local default_text = 'Select an actor and press Enter for the dossier, or use the actions below.'
         if choice and choice.tooltip_info then
             local info = choice.tooltip_info
             if info.type == 'plot' then
                 local desc = PLOT_TOOLTIPS[info.plot_type]
                 if desc then
-                    local display_name = info.plot_type:gsub('_', ' ')
                     local plot_color = PLOT_COLORS[info.plot_type] or COLOR_YELLOW
-                    guidance:setText({{text = display_name .. ': ', pen = plot_color}, {text = desc, pen = COLOR_GREY}})
+                    guidance:setText({
+                        {text = info.plot_type:gsub('_', ' ') .. ':', pen = plot_color},
+                        NEWLINE,
+                        {text = desc, pen = COLOR_GREY},
+                    })
                     return
                 end
             elseif info.type == 'actor' then
                 local role_desc = ROLE_TOOLTIPS[info.role]
                 if role_desc then
-                    local display_role = info.role:gsub('_', ' ')
                     local role_color = ROLE_COLORS[info.role] or COLOR_LIGHTRED
-                    guidance:setText({{text = display_role .. ': ', pen = role_color}, {text = role_desc, pen = COLOR_GREY}})
+                    guidance:setText({
+                        {text = info.role:gsub('_', ' ') .. ':', pen = role_color},
+                        NEWLINE,
+                        {text = role_desc, pen = COLOR_GREY},
+                    })
                     return
                 end
             end
@@ -3903,6 +4149,12 @@ function JusticeHQ:onOpenCaseFile(idx, choice)
         table.insert(lines, {text = string.upper(s.category), pen = COLOR_LIGHTCYAN})
     end
     table.insert(lines, NEWLINE)
+--    if s.category and s.category ~= 'citizen' then
+--        table.insert(lines, {text = string.char(16) .. " Foreign national - cannot be sentenced through normal justice.", pen = COLOR_YELLOW})
+--        table.insert(lines, NEWLINE)
+--        table.insert(lines, {text = "  Use [p] Pardon to release, or [k] Execute for permanent removal.", pen = COLOR_DARKGREY})
+--        table.insert(lines, NEWLINE)
+--    end
 
     -- Check for pending sentences
     local pending_sentences = {}
@@ -3930,17 +4182,30 @@ function JusticeHQ:onOpenCaseFile(idx, choice)
         end
         
         if total_beatings > 0 then
-            table.insert(lines, {text = "  " .. string.char(16) .. " " .. total_beatings .. " scheduled beating(s)", pen = COLOR_LIGHTRED})
+            local word = total_beatings == 1 and "scheduled beating" or "scheduled beatings"
+            table.insert(lines, {text = "  " .. string.char(16) .. " " .. total_beatings .. " " .. word, pen = COLOR_LIGHTRED})
             table.insert(lines, NEWLINE)
         end
         if total_strikes > 0 then
-            table.insert(lines, {text = "  " .. string.char(16) .. " " .. total_strikes .. " hammer strike(s)", pen = COLOR_RED})
+            local word = total_strikes == 1 and "hammer strike" or "hammer strikes"
+            table.insert(lines, {text = "  " .. string.char(16) .. " " .. total_strikes .. " " .. word, pen = COLOR_RED})
             table.insert(lines, NEWLINE)
         end
         if total_prison > 0 then
-            table.insert(lines, {text = "  " .. string.char(16) .. " " .. total_prison .. " months jail time", pen = COLOR_YELLOW})
+            local word = total_prison == 1 and "month in jail" or "months in jail"
+            table.insert(lines, {text = "  " .. string.char(16) .. " " .. total_prison .. " " .. word, pen = COLOR_YELLOW})
             table.insert(lines, NEWLINE)
         end
+    end
+
+    -- Detention state (vanilla cage/chain)
+    if s.unit.flags1.caged or s.unit.flags1.chained then
+        table.insert(lines, {text = "Detention: ", pen = COLOR_GREY})
+        table.insert(lines, {text = s.unit.flags1.caged and "CAGED" or "CHAINED", pen = COLOR_LIGHTMAGENTA})
+        if #pending_sentences == 0 then
+            table.insert(lines, {text = " (no active sentence)", pen = COLOR_DARKGREY})
+        end
+        table.insert(lines, NEWLINE)
     end
 
     -- Threat score
@@ -3968,7 +4233,7 @@ function JusticeHQ:onOpenCaseFile(idx, choice)
             table.insert(lines, NEWLINE)
             table.insert(lines, {text = "  Subject has not confessed to espionage.", pen = COLOR_DARKGREY})
             table.insert(lines, NEWLINE)
-            table.insert(lines, {text = "  Interrogation required to reveal network.", pen = COLOR_DARKGREY})
+            table.insert(lines, {text = "  Interrogate them to reveal the network.", pen = COLOR_DARKGREY})
             table.insert(lines, NEWLINE)
         elseif idata.is_villain then
             table.insert(lines, NEWLINE)
@@ -4194,7 +4459,8 @@ function JusticeHQ:onOpenCaseFile(idx, choice)
                 local TICKS_PER_DAY = 1200
                 if punishment.prison_counter > 0 then
                     local days = math.ceil((punishment.prison_counter * TICKS_PER_SEASON_TICK) / TICKS_PER_DAY)
-                    table.insert(lines, {text = "  " .. string.char(16) .. " Prison: " .. days .. " day(s) remaining", pen = COLOR_YELLOW})
+                    local word = days == 1 and "day" or "days"
+                    table.insert(lines, {text = "  " .. string.char(16) .. " Prison: " .. days .. " " .. word .. " left", pen = COLOR_YELLOW})
                     table.insert(lines, NEWLINE)
                 end
                 if punishment.beating > 0 then
@@ -4225,10 +4491,10 @@ function JusticeHQ:onOpenCaseFile(idx, choice)
             has_log = true
         end
         if watch.status == 'active' or watch.status == 'dispatched' then
-            table.insert(lines, {text = "  Status: ACTIVE (Captain dispatched)", pen = COLOR_LIGHTGREEN})
+            table.insert(lines, {text = "  Status: ACTIVE. Captain on the way.", pen = COLOR_LIGHTGREEN})
             table.insert(lines, NEWLINE)
         elseif watch.status == 'confessed' then
-            table.insert(lines, {text = "  Status: RESOLVED - Subject confessed.", pen = COLOR_LIGHTGREEN})
+            table.insert(lines, {text = "  Status: RESOLVED. The subject confessed.", pen = COLOR_LIGHTGREEN})
             table.insert(lines, NEWLINE)
         elseif watch.status == 'concluded' then
             table.insert(lines, {text = "  Status: CONCLUDED", pen = COLOR_CYAN})
@@ -4277,7 +4543,7 @@ function JusticeHQ:onOpenCaseFile(idx, choice)
                 local result_text = "No new intel."
                 local result_color = COLOR_DARKGREY
                 if implicated > 0 then
-                    result_text = "IMPLICATED " .. implicated .. " associate(s)!"
+                    result_text = "Implicated " .. implicated .. " associate(s)."
                     result_color = COLOR_LIGHTRED
                 end
                 
@@ -4308,6 +4574,10 @@ end
 function JusticeHQ:gatherSuspects(include_all_citizens)
     initCrimeCache() -- Rebuild cache to avoid O(N*M) lag
     local suspects = {}
+    local player_site = -1
+    local player_entity = -1
+    pcall(function() player_site = df.global.plotinfo.site_id end)
+    pcall(function() player_entity = df.global.plotinfo.civ_id end)
     
     local no_armok_active = false
     pcall(function() no_armok_active = require('plugins.overlay').isOverlayEnabled('gui/justice-hq.no_armok') end)
@@ -4349,59 +4619,88 @@ function JusticeHQ:gatherSuspects(include_all_citizens)
                 local threat = "Low"
                 local reason_lines = {
                     "Has a criminal record.",
-                    "Review case files for more information."
+                    "Check the case file."
                 }
                 local next_plot = "None"
                 
                 if intrigue_data and intrigue_data.is_villain then
                     if intrigue_data.plot_count > 0 then
-                        -- Check if any plots are active (not on hold)
-                        local active_plots = 0
-                        local hostile_plots = 0
+                        local direct_plots = 0
+                        local corruption_plots = 0
+                        local potential_plots = 0
+                        local support_plots = 0
+                        local on_hold_direct = 0
+                        local on_hold_other = 0
+
                         for _, p in ipairs(intrigue_data.plots) do
-                            if not p.on_hold then 
-                                active_plots = active_plots + 1 
-                                if p.type_name ~= 'Counterintelligence' then
-                                    hostile_plots = hostile_plots + 1
+                            local tier = PLOT_TIER[p.type_name]
+                            if tier == 'defensive' then
+                                -- Counterintelligence is defensive, not a threat
+                            elseif p.on_hold then
+                                if tier == 'direct' then
+                                    on_hold_direct = on_hold_direct + 1
+                                else
+                                    on_hold_other = on_hold_other + 1
                                 end
+                            elseif tier == 'direct' then
+                                if plotTargetsFort(p, player_site, player_entity) then
+                                    direct_plots = direct_plots + 1
+                                else
+                                    support_plots = support_plots + 1
+                                end
+                            elseif tier == 'corruption' then
+                                corruption_plots = corruption_plots + 1
+                            elseif tier == 'potential' then
+                                potential_plots = potential_plots + 1
+                            else
+                                support_plots = support_plots + 1
                             end
                         end
-                        
-                        if hostile_plots > 0 then
+
+                        if direct_plots > 0 then
                             threat = "High"
                             reason_lines = {
-                                "Running " .. hostile_plots .. " active hostile intrigue plot(s) against the fortress.",
-                                "Immediate threat to fortress security."
+                                "Has " .. direct_plots .. " active plot(s) aimed at the fort.",
+                                "Check the case file for details."
                             }
                             next_plot = "Active"
-                        elseif active_plots > 0 then
-                            threat = "Low"
-                            reason_lines = {
-                                "Conducting " .. active_plots .. " active defensive plot(s) (Counterintelligence).",
-                                "Not considered a threat to the fortress."
-                            }
-                            next_plot = "Active"
-                        else
+                        elseif corruption_plots > 0 or potential_plots > 0 then
                             threat = "Medium"
                             reason_lines = {
-                                "Has " .. intrigue_data.plot_count .. " intrigue plot(s) on hold.",
-                                "Dormant threat - may reactivate."
+                                "Has " .. (corruption_plots + potential_plots) .. " active corruption or influence plot(s).",
+                                "Nothing aimed directly at the fort yet."
                             }
+                            next_plot = "Active"
+                        elseif on_hold_direct > 0 then
+                            threat = "Medium"
+                            reason_lines = {
+                                "Has " .. on_hold_direct .. " direct plot(s) on hold.",
+                                "They can start again."
+                            }
+                            next_plot = "Dormant"
+                        elseif support_plots > 0 or on_hold_other > 0 then
+                            threat = "Low"
+                            reason_lines = {
+                                "Building a network. No attack plot active.",
+                                "Check the Network tab."
+                            }
+                            next_plot = support_plots > 0 and "Network" or "Dormant"
                         end
                     elseif intrigue_data.actor_count > 0 then
                         threat = "Medium"
                         reason_lines = {
-                            "Maintains an intelligence network of " .. intrigue_data.actor_count .. " known actors.",
-                            "Likely a handler or mastermind coordinating espionage."
+                            "Runs a network of " .. intrigue_data.actor_count .. " agents.",
+                            "No active plots. Watch the network."
                         }
                     end
                 end
-                
-                -- Low-threat suspects with no crimes are just notable figures
-                if threat == "Low" and not is_child and unit_crimes.times_accused == 0 then
+
+                -- Low-threat suspects with no plots or crimes are just notable figures
+                if threat == "Low" and not is_child and unit_crimes.times_accused == 0
+                    and (not intrigue_data or not intrigue_data.is_villain or intrigue_data.plot_count == 0) then
                     reason_lines = {
-                        "Flagged by intelligence but no active plots or crimes.",
-                        "Likely just a well-known local figure."
+                        "Flagged by intelligence, but nothing on file.",
+                        "Probably just a local figure."
                     }
                 end
                 
@@ -4497,6 +4796,12 @@ function JusticeHQ:refreshCurrentDossier()
         end
     end
 end
+
+-- ===========================
+-- CP437→UTF-8 converter (mixed-encoding aware)
+-- DF names use CP437 single bytes; our Lua literals use UTF-8 multi-byte.
+-- Scans bytes: valid UTF-8 sequences pass through, standalone high bytes → CP437 lookup.
+-- ===========================
 
 
 
@@ -4672,6 +4977,17 @@ function JusticeHQ:copyTabToClipboard()
     )
 end
 
+function JusticeHQ:onRefresh()
+    cihq_announce("CI-HQ: Refreshing data...", COLOR_CYAN, false, true)
+    if self.filter_level == 6 then
+        self.suspects = self:gatherSuspects(true)
+    else
+        self.suspects = self:gatherSuspects(false)
+    end
+    initCrimeCache()
+    self:rebuildActiveTab()
+end
+
 function JusticeHQ:onInput(keys)
     if keys.LEAVESCREEN or keys._MOUSE_R then
         self:dismiss()
@@ -4693,27 +5009,25 @@ function JusticeHQ:onDetain()
     local unit = self.selected_suspect.unit
     if not unit then return end
     
-    if unit.flags1.chained then
+    if unit.flags1.chained or unit.flags1.caged then
         cihq_announce("CI-HQ: " .. dfhack.units.getReadableName(unit) .. " is already detained.", COLOR_YELLOW, true)
         return
     end
     local name = dfhack.units.getReadableName(unit)
     local self_ref = self
     dialogs.showYesNoPrompt(
-        'CI-HQ: Force Detainment',
-        'Target: ' .. name .. '\n\n' ..
-        'This action bypasses the normal Dwarf Fortress job queue.\n' ..
-        'The suspect will be instantly teleported to a dungeon chain and\n' ..
-        'forcibly restrained by editing their memory state.\n\n' ..
-        'Authorize forced detainment?',
+        'CI-HQ: Detain Suspect',
+        'Detain ' .. name .. '?\n\n' ..
+        'This skips the normal job queue. ' .. name .. ' will be moved to a dungeon chain and restrained.\n\n' ..
+        'Detain them?',
         COLOR_LIGHTMAGENTA,
         function()
             local ok, err = detainUnit(unit)
             if ok then
-                cihq_announce("CI-HQ: " .. name .. " has been forcibly detained in the dungeon.", COLOR_LIGHTMAGENTA, true)
+                cihq_announce("CI-HQ: " .. name .. " is in the dungeon.", COLOR_LIGHTMAGENTA, true)
                 self_ref:refreshCurrentDossier()
             else
-                cihq_announce("CI-HQ: Detainment failed. " .. tostring(err), COLOR_RED, true)
+                cihq_announce("CI-HQ: Could not detain them. " .. tostring(err), COLOR_RED, true)
             end
         end
     )
@@ -4722,25 +5036,23 @@ end
 function JusticeHQ:onRelease()
     if not self.selected_suspect then return end
     local unit = self.selected_suspect.unit
-    if not unit or not unit.flags1.chained then return end
+    if not unit or not (unit.flags1.chained or unit.flags1.caged) then return end
 
     local name = dfhack.units.getReadableName(unit)
     local self_ref = self
     dialogs.showYesNoPrompt(
-        'CI-HQ: Force Release',
-        'Target: ' .. name .. '\n\n' ..
-        'This action bypasses the normal Dwarf Fortress job queue.\n' ..
-        'The suspect will be instantly released from their chains\n' ..
-        'by editing their memory state.\n\n' ..
-        'Authorize forced release?',
+        'CI-HQ: Release Suspect',
+        'Release ' .. name .. '?\n\n' ..
+        'This skips the normal job queue. ' .. name .. ' will be let out of their chain or cage.\n\n' ..
+        'Release them?',
         COLOR_LIGHTGREEN,
         function()
             local ok, err = releaseUnit(unit)
             if ok then
-                cihq_announce("CI-HQ: " .. name .. " has been forcibly released.", COLOR_LIGHTGREEN, true)
+                cihq_announce("CI-HQ: " .. name .. " is free.", COLOR_LIGHTGREEN, true)
                 self_ref:refreshCurrentDossier()
             else
-                cihq_announce("CI-HQ: Release failed. " .. tostring(err), COLOR_RED, true)
+                cihq_announce("CI-HQ: Could not release them. " .. tostring(err), COLOR_RED, true)
             end
         end
     )
@@ -4759,7 +5071,7 @@ function JusticeHQ:onConvict()
     local choices = {}
     
     table.insert(choices, {
-        text = "Convict of ALL Open Crimes (" .. #open_crimes .. ")",
+        text = "All open crimes (" .. #open_crimes .. ")",
         search_key = "all",
         data = {action = 'all'}
     })
@@ -4789,7 +5101,7 @@ function JusticeHQ:onConvict()
     
     dialogs.showListPrompt(
         "Convict Suspect",
-        "Select the crime(s) to officially convict " .. suspect.first_name .. " of:",
+        "Which crimes should " .. suspect.first_name .. " be convicted of?",
         COLOR_LIGHTRED,
         choices,
         function(idx, choice)
@@ -4820,17 +5132,20 @@ function JusticeHQ:onConvict()
             -- Build sentence summary lines
             local sentence_lines = {}
             if total_beatings > 0 then
-                table.insert(sentence_lines, "  - " .. total_beatings .. " beating(s) by the Captain of the Guard")
+                local word = total_beatings == 1 and "beating" or "beatings"
+                table.insert(sentence_lines, "  - " .. total_beatings .. " " .. word .. " by the Captain of the Guard")
             end
             if total_strikes > 0 then
-                table.insert(sentence_lines, "  - " .. total_strikes .. " hammer strike(s)")
+                local word = total_strikes == 1 and "hammer strike" or "hammer strikes"
+                table.insert(sentence_lines, "  - " .. total_strikes .. " " .. word)
             end
             if total_prison_months > 0 then
                 local days = total_prison_months * 28
-                table.insert(sentence_lines, "  - " .. total_prison_months .. " month(s) imprisonment (" .. days .. " days)")
+                local word = total_prison_months == 1 and "month" or "months"
+                table.insert(sentence_lines, "  - " .. total_prison_months .. " " .. word .. " in prison (" .. days .. " days)")
             end
             if #sentence_lines == 0 then
-                table.insert(sentence_lines, "  - No additional penalty")
+                table.insert(sentence_lines, "  - No extra penalty")
             end
 
             local charges_str = ""
@@ -4846,7 +5161,7 @@ function JusticeHQ:onConvict()
                 "\n\n",
                 "Charges (" .. #selected_crimes .. "):\n" .. charges_str,
                 "\nSentence:\n" .. sentence_str,
-                "\nAuthorize conviction?"
+                "\nConvict them?"
             }
 
             local function execute_conviction()
@@ -4886,12 +5201,13 @@ function JusticeHQ:onConvict()
                     convicted_count = 1
                 end
                 
-                cihq_announce("CI-HQ: " .. suspect.first_name .. " was convicted of " .. convicted_count .. " crime(s)! Justice will be served.", COLOR_LIGHTGREEN, true)
+                local crime_word = convicted_count == 1 and "crime" or "crimes"
+                cihq_announce("CI-HQ: " .. suspect.first_name .. " convicted of " .. convicted_count .. " " .. crime_word .. ".", COLOR_LIGHTGREEN, true)
                 
                 local watch = interrogation_watchlist[unit.id]
                 if watch and (watch.status == 'active' or watch.status == 'dispatched') then
                     watch.status = 'concluded'
-                    cihq_announce("CI-HQ: Interrogation loop for " .. watch.name .. " concluded due to conviction.", COLOR_GREEN, true)
+                    cihq_announce("CI-HQ: Stopped interrogating " .. watch.name .. ". They were convicted.", COLOR_GREEN, true)
                     persist_state()
                 end
                 
@@ -4931,11 +5247,9 @@ function JusticeHQ:onPardon()
         title = 'CI-HQ: Pardon Suspect',
         message_label_attrs = {
             frame = {t=0, l=0, b=4},
-            text = 'Are you sure you want to fully pardon ' .. name .. '?\n\n' ..
-                   'This will instantly clear all pending and active sentences,\n' ..
-                   'including beatings, hammer strikes, and imprisonment.\n' ..
-                   'If the suspect is currently chained, they will be released.\n\n' ..
-                   'This action cannot be undone.',
+            text = 'Pardon ' .. name .. '?\n\n' ..
+                   'This clears every sentence: prison time, beatings, and hammer strikes. If they are chained or caged, they will be let out.\n\n' ..
+                   'You cannot undo this.',
             text_pen = COLOR_LIGHTCYAN,
         },
         accept_hotkey_label_attrs = {
@@ -4946,26 +5260,32 @@ function JusticeHQ:onPardon()
             local target = df.unit.find(unit_id)
             if not target then return end
             
+            -- Remove the sentence entries entirely. Leaving zeroed entries behind keeps
+            -- vanilla's justice jobs re-assigning the prisoner and cancelling forever.
+            local punishments = df.global.plotinfo.punishments
             local pardoned = false
-            for _, punishment in ipairs(df.global.plotinfo.punishments) do
-                if punishment.criminal == target.id then
-                    punishment.prison_counter = 0
-                    punishment.beating = 0
-                    punishment.hammer_strikes = 0
+            for i = #punishments - 1, 0, -1 do
+                if punishments[i].criminal == target.id then
+                    punishments:erase(i)
                     pardoned = true
                 end
             end
-            
-            -- Also release from chains if detained
-            if target.flags1.chained then
+
+            local detained = target.flags1.chained or target.flags1.caged
+            if detained then
                 releaseUnit(target)
             end
-            
-            if pardoned then
-                cihq_announce("CI-HQ: Suspect " .. dfhack.units.getReadableName(target) .. " has been fully pardoned.", COLOR_LIGHTCYAN, true)
+
+            if pardoned or detained then
+                local target_name = dfhack.units.getReadableName(target)
+                if pardoned then
+                    cihq_announce("CI-HQ: " .. target_name .. " pardoned" .. (detained and " and released." or "."), COLOR_LIGHTCYAN, true)
+                else
+                    cihq_announce("CI-HQ: " .. target_name .. " released.", COLOR_LIGHTCYAN, true)
+                end
                 self_ref:refreshCurrentDossier()
             else
-                cihq_announce("CI-HQ: Suspect is not currently serving a sentence.", COLOR_GREY, true)
+                cihq_announce("CI-HQ: They are not serving a sentence.", COLOR_GREY, true)
             end
         end,
         on_cancel = function() end,
@@ -4989,8 +5309,15 @@ function JusticeHQ:onExecute()
     end
     local unit = self.selected_suspect.unit
     
-    if not dfhack.units.isActive(unit) then
-        cihq_announce("CI-HQ: Cannot execute - target has left the map!", COLOR_RED, true)
+    if dfhack.units.isDead(unit) or not dfhack.units.isActive(unit) then
+        cihq_announce("CI-HQ: They are dead or gone.", COLOR_RED, true)
+        for idx, s in ipairs(self.suspects) do
+            if s.unit.id == unit.id then
+                table.remove(self.suspects, idx)
+                break
+            end
+        end
+        self:rebuildActiveTab()
         return
     end
     
@@ -5003,6 +5330,7 @@ function JusticeHQ:onExecute()
         beatings = 100
         executor_name = "Captain of the Guard"
     end
+    local no_hammer_warn = hammer_strikes > 0 and not hasUsableHammer()
     
     local self_ref = self
     local function do_execute(target_unit)
@@ -5023,10 +5351,52 @@ function JusticeHQ:onExecute()
         }
         persist_state()
         
-        cihq_announce("CI-HQ: EXECUTION ORDERED for " .. dfhack.units.getReadableName(target_unit) .. ". " .. executor_name .. " dispatched.", COLOR_RED, true)
+        cihq_announce("CI-HQ: Execution ordered for " .. dfhack.units.getReadableName(target_unit) .. ". " .. executor_name .. " is on the way.", COLOR_RED, true)
+        if no_hammer_warn then cihq_announce("CI-HQ: No usable war hammer. The Hammerer may stall (vanilla bug). Provide one or forbid the target.", COLOR_YELLOW, true) end
         self_ref:refreshCurrentDossier()
     end
     
+    if dfhack.units.isCitizen(unit) and no_hammer_warn then
+        -- Same punishment on confirm; stop sign only (reuses foreign-dialog pattern below)
+        local name = dfhack.units.getReadableName(unit)
+        local unit_id = unit.id
+        local dialog
+        dialog = dialogs.DialogScreen{
+            title = 'CI-HQ: No Usable Hammer',
+            message_label_attrs = {
+                frame = {t=0, l=0, b=4},
+                text = name .. '\n\n' ..
+                       'No usable war hammer found. The Hammerer may stall (vanilla bug) until you provide one or forbid the target.\n\n' ..
+                       'Execute anyway?',
+                text_pen = COLOR_YELLOW,
+            },
+            accept_hotkey_label_attrs = {
+                label = 'Yes, execute',
+                frame = {b=0, l=0},
+            },
+            on_accept = function()
+                local target = df.unit.find(unit_id)
+                if not target or not dfhack.units.isActive(target) then
+                    cihq_announce("CI-HQ: They left the map. Execution cancelled.", COLOR_RED, true)
+                    return
+                end
+                do_execute(target)
+            end,
+            on_cancel = function() end,
+            subviews = {
+                widgets.HotkeyLabel{
+                    frame = {b=0, r=0},
+                    label = 'No, abort',
+                    key = 'LEAVESCREEN',
+                    auto_width = true,
+                    on_activate = function() dialog:dismiss() end,
+                }
+            }
+        }
+        dialog:show()
+        return
+    end
+
     if dfhack.units.isCitizen(unit) then
         -- Citizens go through the vanilla punishment queue natively
         do_execute(unit)
@@ -5039,12 +5409,11 @@ function JusticeHQ:onExecute()
             title = 'CI-HQ: Foreign Execution',
             message_label_attrs = {
                 frame = {t=0, l=0, b=4},
-                text = 'Target: ' .. name .. '\n\n' ..
-                       'This suspect is a non-citizen visitor.\n\n' ..
-                       'CI-HQ will attempt to assign the execution to the ' .. executor_name .. '.\n' ..
-                       'If the target survives for 7 days, CI-HQ will automatically trigger a\n' ..
-                       'lethal fallback mechanism (Fortress Security).\n\n' ..
-                       'Authorize execution?',
+                text = name .. '\n\n' ..
+                       'This suspect is a foreign visitor. CI-HQ will try to hand the execution to the ' .. executor_name .. '.\n' ..
+                       'If they are still alive after 7 days, CI-HQ will kill them itself.\n' ..
+                       (no_hammer_warn and '\nNo usable war hammer found. The Hammerer may stall until you provide one.\n' or '') ..
+                       '\nExecute them?',
                 text_pen = COLOR_LIGHTRED,
             },
             accept_hotkey_label_attrs = {
@@ -5054,7 +5423,7 @@ function JusticeHQ:onExecute()
             on_accept = function()
                 local target = df.unit.find(unit_id)
                 if not target or not dfhack.units.isActive(target) then
-                    cihq_announce("CI-HQ: Target has left the map. Execution aborted.", COLOR_RED, true)
+                    cihq_announce("CI-HQ: They left the map. Execution cancelled.", COLOR_RED, true)
                     return
                 end
                 do_execute(target)
@@ -5088,7 +5457,7 @@ function JusticeHQ:onCancelExecute()
         end
         execution_watchlist[uid] = nil
         persist_state()
-        cihq_announce("CI-HQ: Execution order cancelled for " .. dfhack.units.getReadableName(self.selected_suspect.unit) .. ".", COLOR_YELLOW, true)
+        cihq_announce("CI-HQ: Execution cancelled for " .. dfhack.units.getReadableName(self.selected_suspect.unit) .. ".", COLOR_YELLOW, true)
         self:refreshCurrentDossier()
     end
 end
@@ -5118,12 +5487,19 @@ function JusticeHQ:onInterrogate()
             local watch = interrogation_watchlist[uid]
             if watch.status == 'active' or watch.status == 'dispatched' then
                 watch.status = not dfhack.units.isDead(suspect.unit) and 'escaped' or 'dead'
-                cihq_announce("CI-HQ: Interrogation aborted. Suspect is no longer available.", COLOR_RED, true)
+                cihq_announce("CI-HQ: Interrogation stopped. They are no longer available.", COLOR_RED, true)
                 persist_state()
                 self:refreshCurrentDossier()
             end
         end
-        cihq_announce("CI-HQ: Cannot interrogate " .. suspect.first_name .. " - they are dead or gone!", COLOR_RED, true)
+        cihq_announce("CI-HQ: " .. suspect.first_name .. " is dead or gone.", COLOR_RED, true)
+        for idx, s in ipairs(self.suspects) do
+            if s.unit.id == uid then
+                table.remove(self.suspects, idx)
+                break
+            end
+        end
+        self:rebuildActiveTab()
         return
     end
     
@@ -5136,11 +5512,10 @@ function JusticeHQ:onInterrogate()
                 title = 'Cancel Interrogation?',
                 message_label_attrs = {
                     frame = {t=0, l=0, b=4},
-                    text = 'Are you sure you want to cancel the interrogation loop on ' .. suspect.first_name .. '?\n\n' ..
-                           'Reason: Manual cancellation requested.\n' ..
-                           'Current Status: ' .. watch.status:upper() .. '\n' ..
-                           'Attempts so far: ' .. (watch.retries or 0) .. '/' .. watch.max_retries .. '\n\n' ..
-                           'The Captain of the Guard will stop re-dispatching to this suspect.',
+                    text = 'Stop interrogating ' .. suspect.first_name .. '?\n\n' ..
+                           'Status: ' .. watch.status:upper() .. '\n' ..
+                           'Attempts: ' .. (watch.retries or 0) .. '/' .. watch.max_retries .. '\n\n' ..
+                           'The captain will stop going back to them.',
                     text_pen = COLOR_YELLOW,
                 },
                 accept_hotkey_label_attrs = {
@@ -5173,13 +5548,13 @@ function JusticeHQ:onInterrogate()
     local guard = findCaptainOfGuard()
     if not guard then
         cihq_announce(
-            "CI-HQ: No Captain of the Guard or Sheriff is assigned! Open the Nobles screen (n) and appoint one.", COLOR_LIGHTRED, false, true)
+            "CI-HQ: No Captain of the Guard or Sheriff. Appoint one from the Nobles screen (n).", COLOR_LIGHTRED, false, true)
         return
     end
     
     -- Prevent interrogating the Captain themselves
     if guard.id == uid then
-        cihq_announce("CI-HQ: The Captain of the Guard cannot interrogate themselves!", COLOR_LIGHTRED, false, true)
+        cihq_announce("CI-HQ: The captain cannot interrogate themselves.", COLOR_LIGHTRED, false, true)
         return
     end
     
@@ -5190,7 +5565,8 @@ function JusticeHQ:onInterrogate()
         watch.retries = 0
         watch.consecutive_duds = 0
         watch.status = 'active'
-        cihq_announce("Resuming interrogation of " .. suspect.first_name .. "!", COLOR_LIGHTGREEN, true)
+        watch.last_global_report_count = #df.global.world.status.interrogation_reports
+        cihq_announce("CI-HQ: Interrogating " .. suspect.first_name .. " again.", COLOR_LIGHTGREEN, true)
     else
         interrogation_watchlist[uid] = {
             name = suspect.first_name,
@@ -5200,6 +5576,7 @@ function JusticeHQ:onInterrogate()
             status = 'active',
             unit_id = uid,
             hf_id = suspect.unit.hist_figure_id,
+            last_global_report_count = #df.global.world.status.interrogation_reports,
         }
     end
     persist_state()
@@ -5207,17 +5584,10 @@ function JusticeHQ:onInterrogate()
     -- Try to create a real interrogation job
     local ok, err = tryCreateInterrogationJob(suspect.unit)
     if ok then
-        -- Snapshot report count NOW so the monitor can detect the first interrogation's results
         local watch = interrogation_watchlist[uid]
-        local hf = df.historical_figure.find(suspect.unit.hist_figure_id)
-        if hf and hf.info and hf.info.relationships and hf.info.relationships.intrigues then
-            watch.last_report_count = #hf.info.relationships.intrigues.intrigue
-        else
-            watch.last_report_count = 0
-        end
         watch.status = 'dispatched'
         watch.dispatched_tick = df.global.cur_year_tick
-        cihq_announce("CI-HQ: Captain dispatched to interrogate " .. suspect.first_name .. "!", COLOR_LIGHTGREEN, true)
+        cihq_announce("CI-HQ: Captain is on the way to question " .. suspect.first_name .. ".", COLOR_LIGHTGREEN, true)
     else
         cihq_announce("CI-HQ: Could not auto-dispatch (" .. tostring(err) .. ")", COLOR_YELLOW, false, true)
         cihq_announce("CI-HQ: Use Justice tab to manually order interrogation.", COLOR_CYAN, false, true)
@@ -5244,7 +5614,8 @@ function hasOpenCrimes(hfid)
     if not hf_crimes then return false end
     
     for _, crime in ipairs(hf_crimes) do
-        if crime.flags.needs_trial and crime.flags.discovered and crime.criminal_hf and crime.criminal_hf.hfid == hfid then
+        -- also exclude sentenced crimes—vanilla DF leaves needs_trial=true after sentencing
+        if crime.flags.needs_trial and not crime.flags.sentenced and crime.flags.discovered and crime.criminal_hf and crime.criminal_hf.hfid == hfid then
             return true
         end
     end
@@ -5258,7 +5629,8 @@ function getOpenCrimes(hfid)
     if not hf_crimes then return open_crimes end
     
     for _, crime in ipairs(hf_crimes) do
-        if crime.flags.needs_trial and crime.flags.discovered and crime.criminal_hf and crime.criminal_hf.hfid == hfid then
+        -- also exclude sentenced crimes—vanilla DF leaves needs_trial=true after sentencing
+        if crime.flags.needs_trial and not crime.flags.sentenced and crime.flags.discovered and crime.criminal_hf and crime.criminal_hf.hfid == hfid then
             table.insert(open_crimes, crime)
         end
     end
@@ -5333,9 +5705,11 @@ function dispatchGuardToSuspect(uid)
         target_ref.unit_id = unit.id
         job.general_refs:insert('#', target_ref)
         
-        -- Link into world properly so the DF engine manages the job lifecycle
-        dfhack.job.linkIntoWorld(job, true)
-        dfhack.job.addWorker(job, guard)
+        local worker_ref = df.general_ref_unit_workerst:new()
+        worker_ref.unit_id = guard.id
+        job.general_refs:insert('#', worker_ref)
+        
+        guard.job.current_job = job
     end)
     
     return ok
@@ -5353,8 +5727,8 @@ function interrogationMonitorTick()
             local unit = df.unit.find(uid)
             if not unit or dfhack.units.isDead(unit) or not dfhack.units.isActive(unit) then
                 watch.status = (unit and not dfhack.units.isDead(unit)) and 'escaped' or 'dead'
-                local reason = watch.status == 'escaped' and "has left the map!" or "has died!"
-                cihq_announce("CI-HQ: " .. watch.name .. " " .. reason .. " Interrogation aborted.", COLOR_RED, true)
+                local reason = watch.status == 'escaped' and "left the map" or "died"
+                cihq_announce("CI-HQ: " .. watch.name .. " " .. reason .. ". Interrogation stopped.", COLOR_RED, true)
                 persist_state()
                 goto continue
             end
@@ -5383,11 +5757,11 @@ function interrogationMonitorTick()
             local latest_outcome = nil
             
             if global_report_count > (watch.last_global_report_count or 0) then
-                reports_found = true
-                for i = #df.global.world.status.interrogation_reports - 1, 0, -1 do
+                for i = #df.global.world.status.interrogation_reports - 1, (watch.last_global_report_count or 0), -1 do
                     local r = df.global.world.status.interrogation_reports[i]
                     if r.subject_hf == unit.hist_figure_id then
                         latest_report = r
+                        reports_found = true
                         break
                     end
                 end
@@ -5407,45 +5781,50 @@ function interrogationMonitorTick()
                     watch.consecutive_duds = 0
                     if latest_outcome == 'CONFESSED' then
                         watch.status = 'confessed'
-                        cihq_announce("CI-HQ: " .. watch.name .. " confessed under interrogation! All crimes revealed. Case closed.", COLOR_LIGHTGREEN, true)
+                        local msg = "CI-HQ: " .. watch.name .. " confessed. The case is closed."
+                        if isParalyzeConfessorsEnabled() and paralyzeConfessor(unit) then
+                            msg = msg .. " They are out cold for a moment."
+                        end
+                        cihq_announce(msg, COLOR_LIGHTGREEN, true)
                         CRIME_CACHE = nil
                         INTERROGATION_HISTORY_CACHE = nil
                         persist_state()
                     elseif watch.retries >= watch.max_retries then
                         watch.status = 'concluded'
-                        cihq_announce("CI-HQ: " .. watch.name .. " reached max attempts (" .. watch.retries .. "). Concluded.", COLOR_YELLOW, true)
+                        cihq_announce("CI-HQ: " .. watch.name .. " reached the attempt limit (" .. watch.retries .. "). Stopping.", COLOR_YELLOW, true)
                         persist_state()
                     else
                         watch.status = 'active'
                         watch.dispatched_tick = nil
-                        cihq_announce("CI-HQ: " .. watch.name .. " revealed new intel! Re-dispatching (" .. watch.retries .. "/" .. watch.max_retries .. ")...", COLOR_LIGHTGREEN, true)
+                        cihq_announce("CI-HQ: " .. watch.name .. " gave up new intel. Sending the captain back (" .. watch.retries .. "/" .. watch.max_retries .. ").", COLOR_LIGHTGREEN, true)
                         persist_state()
                     end
                 else
                     watch.consecutive_duds = (watch.consecutive_duds or 0) + 1
-                    local dud_msg = latest_outcome == 'REFUSED' and "refused to cooperate" or "revealed no new intel"
+                    local dud_msg = latest_outcome == 'REFUSED' and "refused to talk" or "had nothing new"
                     
                     if watch.consecutive_duds >= MAX_CONSECUTIVE_DUDS then
                         watch.status = 'concluded'
-                        cihq_announce("CI-HQ: " .. watch.name .. " " .. dud_msg .. " after " .. watch.consecutive_duds .. " consecutive attempts. Concluded.", COLOR_YELLOW, true)
+                        cihq_announce("CI-HQ: " .. watch.name .. " " .. dud_msg .. " after " .. watch.consecutive_duds .. " tries. Stopping.", COLOR_YELLOW, true)
                         persist_state()
                     elseif watch.retries >= watch.max_retries then
                         watch.status = 'concluded'
-                        cihq_announce("CI-HQ: " .. watch.name .. " reached max attempts (" .. watch.retries .. "). Concluded.", COLOR_YELLOW, true)
+                        cihq_announce("CI-HQ: " .. watch.name .. " reached the attempt limit (" .. watch.retries .. "). Stopping.", COLOR_YELLOW, true)
                         persist_state()
                     else
                         watch.status = 'active'
                         watch.dispatched_tick = nil
-                        cihq_announce("CI-HQ: " .. watch.name .. " " .. dud_msg .. " (" .. watch.consecutive_duds .. "/" .. MAX_CONSECUTIVE_DUDS .. "). Retrying (" .. watch.retries .. "/" .. watch.max_retries .. ")...", COLOR_CYAN, true)
+                        cihq_announce("CI-HQ: " .. watch.name .. " " .. dud_msg .. " (" .. watch.consecutive_duds .. "/" .. MAX_CONSECUTIVE_DUDS .. "). Trying again (" .. watch.retries .. "/" .. watch.max_retries .. ").", COLOR_CYAN, true)
                         persist_state()
                     end
                 end
             end
 
-            -- 2. Prune stale watchlist entries (e.g. convicted via Vanilla UI)
-            if (watch.status == 'active' or watch.status == 'dispatched') and not isSuspectStillThreat(uid) then
+            -- 2. Prune stale watchlist entries (e.g. suspect died or left)
+            local suspect_unit = df.unit.find(tonumber(uid))
+            if (watch.status == 'active' or watch.status == 'dispatched') and (not suspect_unit or not dfhack.units.isActive(suspect_unit)) then
                 watch.status = 'concluded'
-                cihq_announce("CI-HQ: " .. watch.name .. " is no longer a threat. Interrogation concluded.", COLOR_GREEN, true)
+                cihq_announce("CI-HQ: " .. watch.name .. " is dead or missing. Interrogation stopped.", COLOR_GREEN, true)
                 persist_state()
             end
 
@@ -5456,7 +5835,7 @@ function interrogationMonitorTick()
                     if dispatchGuardToSuspect(uid) then
                         watch.status = 'dispatched'
                         watch.dispatched_tick = df.global.cur_year_tick
-                        cihq_announce("CI-HQ: Captain dispatched! Interrogating " .. watch.name .. ".", COLOR_LIGHTGREEN, true)
+                        cihq_announce("CI-HQ: Captain is on the way to question " .. watch.name .. ".", COLOR_LIGHTGREEN, true)
                     end
                 end
             elseif watch.status == 'dispatched' then
@@ -5464,8 +5843,15 @@ function interrogationMonitorTick()
                 if elapsed < 0 then elapsed = elapsed + 403200 end -- handle year wrap
                 if not guard_is_busy_justice and elapsed >= 100 then
                     -- Guard is idle, enough time passed, but NO report appeared. Job interrupted.
-                    watch.status = 'active'
-                    watch.dispatched_tick = nil
+                    watch.job_failures = (watch.job_failures or 0) + 1
+                    if watch.job_failures >= 5 then
+                        watch.status = 'concluded'
+                        cihq_announce("CI-HQ: Could not interrogate " .. watch.name .. ". They are unreachable or the captain is busy.", COLOR_RED, true)
+                        persist_state()
+                    else
+                        watch.status = 'active'
+                        watch.dispatched_tick = nil
+                    end
                 end
             end
             ::continue::
@@ -5499,7 +5885,7 @@ function interrogationMonitorTick()
                     -- Trigger Fallback
                     local exterminate = reqscript('exterminate')
                     exterminate.killUnit(unit, exterminate.killMethod.INSTANT)
-                    cihq_announce("CI-HQ: Justice system failed to execute " .. exec_data.name .. ". Fallback extrajudicial execution triggered.", COLOR_LIGHTRED, true)
+                    cihq_announce("CI-HQ: The justice system did not execute " .. exec_data.name .. ". CI-HQ killed them instead.", COLOR_LIGHTRED, true)
                     
                     execution_watchlist[uid] = nil
                     CRIME_CACHE = nil
@@ -5515,10 +5901,11 @@ function interrogationMonitorTick()
         
         if any_active or any_exec_active then
             monitor_last_scheduled_tick = df.global.cur_year_tick
-            dfhack.timeout(MONITOR_INTERVAL, 'ticks', interrogationMonitorTick)
+            monitor_timeout_id = dfhack.timeout(MONITOR_INTERVAL, 'ticks', interrogationMonitorTick)
         else
             monitor_running = false
             monitor_last_scheduled_tick = nil
+            monitor_timeout_id = nil
         end
     end)
     
@@ -5533,14 +5920,15 @@ function interrogationMonitorTick()
 end
 
 
+local monitor_timeout_id = nil
+
 function startInterrogationMonitor()
-    -- Always force-start the monitor. The old liveness check was unreliable
-    -- because dfhack.timeout callbacks die on script reload and monitor_running
-    -- stays stale. Just always restart - duplicate starts are harmless since
-    -- the old callback chain is already dead.
+    if monitor_timeout_id and dfhack.timeout_active(monitor_timeout_id) then
+        return
+    end
     monitor_running = true
     monitor_last_scheduled_tick = df.global.cur_year_tick
-    dfhack.timeout(MONITOR_INTERVAL, 'ticks', interrogationMonitorTick)
+    monitor_timeout_id = dfhack.timeout(MONITOR_INTERVAL, 'ticks', interrogationMonitorTick)
 end
 
 --
@@ -5608,6 +5996,7 @@ function CIHQNotifyOverlay:preUpdateLayout(parent_rect)
     self.frame.h = parent_rect.height
 end
 
+-- local CIHQ_NOTIFICATION_LIFETIME_MS = 10000  -- 10 seconds real-time
 
 function CIHQNotifyOverlay:render(dc)
     -- Expire old notifications
@@ -5650,7 +6039,7 @@ end
 
 NoArmokToggleOverlay = defclass(NoArmokToggleOverlay, overlay.OverlayWidget)
 NoArmokToggleOverlay.ATTRS = {
-    desc = 'Enables Fog-of-War (No Armok) mode for CI-HQ. Hides intrigue networks until a confession is extracted via interrogation.',
+    desc = 'Hides intrigue data until a suspect confesses under interrogation.',
     default_enabled = false,
     default_pos = {x=1, y=1},
     viewscreens = 'dwarfmode', -- Safe fallback viewscreen to prevent C++ overlay crashes
@@ -5664,7 +6053,7 @@ function NoArmokToggleOverlay:render(dc) end
 
 RealisticArrestsToggleOverlay = defclass(RealisticArrestsToggleOverlay, overlay.OverlayWidget)
 RealisticArrestsToggleOverlay.ATTRS = {
-    desc = 'Requires thieves to be physically seen by a military guard (Line-of-Sight) before the Emergency Detainment popup appears.',
+    desc = 'Only shows the detain popup when a military guard can see the thief.',
     default_enabled = false,
     default_pos = {x=1, y=1},
     viewscreens = 'dwarfmode',
@@ -5678,7 +6067,7 @@ function RealisticArrestsToggleOverlay:render(dc) end
 
 VillainEntryAlertsToggleOverlay = defclass(VillainEntryAlertsToggleOverlay, overlay.OverlayWidget)
 VillainEntryAlertsToggleOverlay.ATTRS = {
-    desc = 'Enables the CI-HQ popup alert whenever a known villain or criminal enters the fortress map.',
+    desc = 'Shows a popup when a known villain or criminal enters the map.',
     default_enabled = true,
     default_pos = {x=1, y=1},
     viewscreens = 'dwarfmode',
@@ -5691,14 +6080,19 @@ end
 function VillainEntryAlertsToggleOverlay:render(dc) end
 
 PersonOfInterestToggleOverlay = defclass(PersonOfInterestToggleOverlay, overlay.OverlayWidget)
-PersonOfInterestToggleOverlay.ATTRS = { desc = 'Displays the "Person of Interest" recommendation card in the Intelligence UI.', default_enabled = true, default_pos = {x=1, y=1}, viewscreens = 'dwarfmode' }
+PersonOfInterestToggleOverlay.ATTRS = { desc = 'Shows the Person of Interest card.', default_enabled = true, default_pos = {x=1, y=1}, viewscreens = 'dwarfmode' }
 function PersonOfInterestToggleOverlay:init() self.frame = {w=0,h=0} end
 function PersonOfInterestToggleOverlay:render(dc) end
 
 GuardWarningsToggleOverlay = defclass(GuardWarningsToggleOverlay, overlay.OverlayWidget)
-GuardWarningsToggleOverlay.ATTRS = { desc = 'Displays warnings about missing or understaffed law enforcement.', default_enabled = true, default_pos = {x=1, y=1}, viewscreens = 'dwarfmode' }
+GuardWarningsToggleOverlay.ATTRS = { desc = 'Warns when law enforcement is missing or understaffed.', default_enabled = true, default_pos = {x=1, y=1}, viewscreens = 'dwarfmode' }
 function GuardWarningsToggleOverlay:init() self.frame = {w=0,h=0} end
 function GuardWarningsToggleOverlay:render(dc) end
+
+ParalyzeConfessorsToggleOverlay = defclass(ParalyzeConfessorsToggleOverlay, overlay.OverlayWidget)
+ParalyzeConfessorsToggleOverlay.ATTRS = { desc = 'Knocks out a suspect briefly when they confess, so they do not run before you convict them.', default_enabled = false, default_pos = {x=1, y=1}, viewscreens = 'dwarfmode' }
+function ParalyzeConfessorsToggleOverlay:init() self.frame = {w=0,h=0} end
+function ParalyzeConfessorsToggleOverlay:render(dc) end
 
 OVERLAY_WIDGETS = {
     hq_button = JusticeHQOverlay,
@@ -5708,6 +6102,7 @@ OVERLAY_WIDGETS = {
     villain_entry_alerts = VillainEntryAlertsToggleOverlay,
     person_of_interest = PersonOfInterestToggleOverlay,
     guard_warnings = GuardWarningsToggleOverlay,
+    paralyze_confessors = ParalyzeConfessorsToggleOverlay,
 }
 
 -- Print version on script load so it appears in stderr.log for diagnostics
@@ -5812,6 +6207,8 @@ local function processNewCrimes(is_initial_scan)
                                 dfhack.gui.revealInDwarfmodeMap(accused_unit.pos, true)
                             elseif dfhack.gui.pauseRecenter then
                                 dfhack.gui.pauseRecenter(accused_unit.pos)
+                            elseif dfhack.gui.recenterCamera then
+                                dfhack.gui.recenterCamera(accused_unit.pos)
                             end
                         end)
                         
@@ -5819,7 +6216,7 @@ local function processNewCrimes(is_initial_scan)
                             dfhack.gui.makeAnnouncement(
                                 df.announcement_type.MEGABEAST_ARRIVAL,
                                 {D_DISPLAY=true}, accused_unit.pos,
-                                "JUSTICE HQ: " .. crime_name .. " in progress! " .. thief_name .. " caught by " .. guard_name .. "!",
+                                "JUSTICE HQ: " .. thief_name .. " caught committing " .. crime_name .. " by " .. guard_name .. ".",
                                 COLOR_LIGHTRED, true)
                         end)
                         
@@ -5831,10 +6228,9 @@ local function processNewCrimes(is_initial_scan)
                             title = 'CI-HQ: Crime Discovered',
                             message_label_attrs = {
                                 frame = {t=0, l=0, b=4},
-                                text = 'CI-HQ ALERT: ' .. thief_name .. ' was discovered committing ' .. crime_name .. ' by ' .. guard_name .. '!' ..
+                                text = thief_name .. ' was caught committing ' .. crime_name .. ' by ' .. guard_name .. '.' ..
                                     item_desc ..
-                                    '\n\nThe suspect has been logged in Justice-HQ.' ..
-                                    '\nYou may review their case and manually detain them if needed.',
+                                    '\n\nThey are in the Justice-HQ case list. Review the case or detain them yourself.',
                                 text_pen = COLOR_LIGHTRED,
                             },
                             accept_hotkey_label_attrs = {
@@ -5843,11 +6239,11 @@ local function processNewCrimes(is_initial_scan)
                             },
                             on_accept = function()
                                 dialog:dismiss()
-                                cihq_announce("CI-HQ ALERT: " .. crime_name .. " by " .. thief_name .. " - handle manually via CI-HQ.", COLOR_YELLOW, true)
+                                cihq_announce("CI-HQ: " .. thief_name .. " committed " .. crime_name .. ". Handle it from the case list.", COLOR_YELLOW, true)
                             end,
                             on_cancel = function()
                                 dialog:dismiss()
-                                cihq_announce("CI-HQ ALERT: " .. crime_name .. " by " .. thief_name .. " - handle manually via CI-HQ.", COLOR_YELLOW, true)
+                                cihq_announce("CI-HQ: " .. thief_name .. " committed " .. crime_name .. ". Handle it from the case list.", COLOR_YELLOW, true)
                             end,
                         }
                         dialog:show()
@@ -5857,12 +6253,12 @@ local function processNewCrimes(is_initial_scan)
                         if not isRealisticArrestsEnabled() then
                             local thief_name = dfhack.units.getReadableName(accused_unit)
                             cihq_announce(
-                                "CI-HQ ALERT: " .. crime_name .. " by " .. thief_name .. " detected! (No guards were nearby to intercept). Handle manually via CI-HQ.", COLOR_YELLOW, true)
+                                "CI-HQ: " .. thief_name .. " committed " .. crime_name .. ". No guards were nearby. Handle it from the case list.", COLOR_YELLOW, true)
                         end
                     else
                         if not isRealisticArrestsEnabled() then
                             cihq_announce(
-                                "CI-HQ ALERT: " .. crime_name .. " detected! Suspect not found on map. Check Cases tab.", COLOR_LIGHTRED, true)
+                                "CI-HQ: " .. crime_name .. " reported. The suspect is not on the map. Check the Cases tab.", COLOR_LIGHTRED, true)
                         end
                     end
                 end
@@ -5899,7 +6295,7 @@ function ci_alert_monitor_tick()
     local sheriff = findHammerer()
     if not guard and not sheriff then
         if not GLOBAL_INITIAL_SCAN_DONE then
-            cihq_announce("CI-HQ: Intelligence network disabled! Appoint a Captain of the Guard or Sheriff to enable suspect alerts.", COLOR_LIGHTRED, true)
+            cihq_announce("CI-HQ: Suspect alerts are off. Appoint a Captain of the Guard or Sheriff to turn them on.", COLOR_LIGHTRED, true)
             GLOBAL_INITIAL_SCAN_DONE = true
         end
         return
@@ -5951,12 +6347,14 @@ function ci_alert_monitor_tick()
                                 dfhack.gui.revealInDwarfmodeMap(unit.pos, true)
                             elseif dfhack.gui.pauseRecenter then
                                 dfhack.gui.pauseRecenter(unit.pos)
+                            elseif dfhack.gui.recenterCamera then
+                                dfhack.gui.recenterCamera(unit.pos)
                             end
                         end)
                         
-                        local text = "Wanted criminal detected inside the fortress: " .. name .. "\n\nWanted for: " .. table.concat(crime_names, ", ") .. "\n\nArrest them immediately before they escape or continue plotting!"
+                        local text = "Wanted criminal in the fort: " .. name .. "\n\nWanted for: " .. table.concat(crime_names, ", ") .. "\n\nArrest them before they leave."
                         require('gui.dialogs').showMessage("Justice HQ Alert", text, COLOR_LIGHTRED)
-                        pcall(function() dfhack.gui.makeAnnouncement(df.announcement_type.MEGABEAST_ARRIVAL, {D_DISPLAY=true}, unit.pos, "JUSTICE HQ: Wanted criminal " .. name .. " detected!", COLOR_LIGHTRED, true) end)
+                        pcall(function() dfhack.gui.makeAnnouncement(df.announcement_type.MEGABEAST_ARRIVAL, {D_DISPLAY=true}, unit.pos, "JUSTICE HQ: Wanted criminal " .. name .. " is in the fort.", COLOR_LIGHTRED, true) end)
                     end
                     GLOBAL_ALERTED_UNITS[unit.id] = true
                     goto skip_mon
@@ -5973,7 +6371,7 @@ function ci_alert_monitor_tick()
             if is_suspect then
                 if not is_initial_scan and villain_alerts_active then
                     local name = dfhack.units.getReadableName(unit)
-                    cihq_announce("CI-HQ ALERT: A suspect with criminal/intelligence activity (" .. name .. ") has been detected!", COLOR_LIGHTRED, true)
+                    cihq_announce("CI-HQ: Suspect spotted: " .. name .. ".", COLOR_LIGHTRED, true)
                 end
                 GLOBAL_ALERTED_UNITS[unit.id] = true
             end
@@ -6023,7 +6421,7 @@ local function handle_enable_disable(action)
         enabled = true
         persist_state()
         repeatUtil.scheduleUnlessAlreadyScheduled('ci-hq-monitor', 1200, 'ticks', ci_alert_monitor_tick)
-        print("CI-HQ: Background suspect alert monitor ENABLED (with instant pause detection).")
+        print("CI-HQ: Background suspect alerts on.")
         return true
     elseif action == 'disable' or action == '0' then
         enabled = false
@@ -6032,7 +6430,7 @@ local function handle_enable_disable(action)
         GLOBAL_INITIAL_SCAN_DONE = false
         GLOBAL_ALERTED_UNITS = {}
         GLOBAL_ALERTED_CRIMES = {}
-        print("CI-HQ: Background suspect alert monitor DISABLED.")
+        print("CI-HQ: Background suspect alerts off.")
         return true
     end
     return false

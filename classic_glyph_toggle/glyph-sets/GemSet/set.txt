@@ -1,0 +1,6 @@
+name=GemSet
+font=curses_1280x600.png
+cells=16x24
+source=https://github.com/DFGraphics/GemSet
+license=CC BY-SA 4.0
+
