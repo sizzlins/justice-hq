@@ -29,8 +29,9 @@ local ADV_SAVE_PATH = 'dfhack-config/announce-settings-adv.json'
 local auto_dismiss_wait = true
 
 local function load_adv_settings()
-    local data = json.decode_file(ADV_SAVE_PATH)
-    if type(data) == 'table' then
+    if not dfhack.filesystem.isfile(ADV_SAVE_PATH) then return end
+    local ok, data = pcall(json.decode_file, ADV_SAVE_PATH)
+    if ok and type(data) == 'table' then
         if data.auto_dismiss_wait ~= nil then
             auto_dismiss_wait = data.auto_dismiss_wait
         end
@@ -89,8 +90,8 @@ local function load_announcements()
         return
     end
     
-    local data = json.decode_file(SAVE_PATH)
-    if type(data) ~= 'table' then
+    local ok, data = pcall(json.decode_file, SAVE_PATH)
+    if not ok or type(data) ~= 'table' then
         dfhack.printerr('Announce-Settings: Failed to parse ' .. SAVE_PATH)
         return
     end
@@ -231,6 +232,7 @@ function AnnounceSettingsProfileOverlay:init()
                     label = 'Disable ALL',
                     text_pen = COLOR_LIGHTRED,
                     on_activate = disable_all_announcements,
+                },
             }
         }
     }
